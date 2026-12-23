@@ -131,6 +131,39 @@ class TestStateMapping:
             clip = state_to_clip(state)
             assert BOOK.has(clip), f"{state} -> {clip} missing"
 
+    def test_state_clips_exact_pairs(self):
+        """Contract: each agent state maps to its SPECIFIC Dexter clip.
+
+        Weak "maps to some clip" checks survived a mutation that pointed
+        'thinking' at 'idle' (Phase 5 mutation gate, 2026-12-23). This
+        pins the full exact mapping — any substitution must fail here.
+        """
+        import dexiwa.cat as cat
+
+        expected = {
+            "idle": "idle", "armed": "armed",
+            "listening": "listening", "listening_in": "listening-in",
+            "listening_out": "listening-out",
+            "thinking": "thinking", "thinking_in": "thinking-in",
+            "thinking_out": "thinking-out", "speaking": "speaking",
+            "walk_left": "walk-left", "walk_right": "walk-right",
+            "drag_left": "drag-left", "drag_right": "drag-right",
+            "sleep": "asleep-idle", "sleep_down": "sleep-down",
+            "sleep_up": "sleep-up", "sit_down": "sit-down",
+            "sit_idle": "sit-idle", "stand_up": "stand-up",
+            "portal_in": "portal-in", "portal_out": "portal-out",
+            "drop": "drop", "thumbs_up": "react-success",
+            "idea": "react-idea", "confused": "react-confused",
+            "sad": "react-sad", "angry": "react-error",
+            "coffee": "amb-coffee", "reading": "amb-reading",
+            "glasses": "amb-glasses", "phone": "amb-phone",
+            "clipboard": "amb-clipboard", "hero": "launch-entrance",
+            "siu": "react-siu", "six_seven": "react-six-seven",
+        }
+        assert cat.STATE_CLIPS == expected, (
+            "state->clip mapping drifted from the Dexter contract"
+        )
+
     def test_unknown_state_raises(self):
         with pytest.raises(KeyError):
             state_to_clip("flying")
