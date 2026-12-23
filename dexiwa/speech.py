@@ -20,7 +20,6 @@ Contract (spec, checked by tests/test_speech.py):
 from __future__ import annotations
 
 import array
-import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -101,37 +100,51 @@ class Transcriber:
 
 
 class PiperTTS:
-    def __init__(self, voice: str = "", runner: Callable[[list], tuple[int, str, str]] | None = None):
+    """Piper TTS.
+
+    Verified invocation (piper1-gpl docs/CLI.md, probed 2026-12):
+    - pip package: python3 -m piper_tts -m <voice> -f <wav> -- '<text>'
+    - binary release: text via STDIN, short flags -m <voice> -f <wav>
+    We try the pip module form first, then the binary form.
+    Runner protocol: runner(cmd, stdin_text="") -> (code, stdout, stderr).
+    """
+
+    def __init__(self, voice: str = "", runner: Callable | None = None):
         self.voice = voice
         self.runner = runner or _subprocess_run
+
+    def _commands(self, text: str, out: str) -> list[tuple[list, str]]:
+        # (cmd, stdin_text) pairs: text as trailing arg, or via stdin for binary
+        return [
+            (["python3", "-m", "piper_tts", "-m", self.voice, "-f", out, "--", text], ""),
+            (["piper", "-m", self.voice, "-f", out], text),
+        ]
 
     def speak(self, text: str) -> dict:
         clean = (
             text.replace("*", "").replace("#", "").replace("`", "")
             .replace("(", " ").replace(")", " ")
-            .strip()
         )
+        clean = " ".join(clean.split())  # collapse markdown leftover whitespace
         if not clean:
             return {"ok": False, "error": "nothing_to_say"}
-        if shutil.which("piper") is None and self.runner is _subprocess_run:
-            return {"ok": False, "error": "piper_not_installed"}
         out = "/tmp/dexiwa_tts.wav"
-        cmd = ["piper", "--model", self.voice, "--output_file", out]
-        code, so, se = self.runner(cmd)
-        if code != 0:
-            return {"ok": False, "error": f"piper failed: {se.strip()[:120]}"}
-        if not Path(out).is_file():
-            return {"ok": False, "error": "piper produced no wav"}
-        return {"ok": True, "path": out}
+        last_err = "piper_not_installed"
+        for cmd, stdin_text in self._commands(text=clean, out=out):
+            code, so, se = self.runner(cmd, stdin_text)
+            if code == 0 and Path(out).is_file():
+                return {"ok": True, "path": out}
+            last_err = se.strip()[:120] or f"exit {code}"
+        return {"ok": False, "error": f"piper failed: {last_err}"}
 
 
-def _subprocess_run(cmd: list) -> tuple[int, str, str]:
+def _subprocess_run(cmd: list, stdin_text: str = "") -> tuple[int, str, str]:
     import subprocess
 
     try:
         r = subprocess.run(
             cmd,
-            input=None,
+            input=stdin_text or None,
             capture_output=True,
             text=True,
             timeout=120,

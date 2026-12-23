@@ -250,28 +250,49 @@ class TestSpeech:
         except Exception:
             pytest.fail("unexpected error from missing faster-whisper")
 
-    def test_piper_not_installed(self, monkeypatch):
-        import dexiwa.speech as s
+    def test_piper_not_installed(self):
+        def dead_runner(cmd, stdin_text=""):
+            return 127, "", "No module named piper_tts"
 
-        monkeypatch.setattr(s.shutil, "which", lambda n: None)
-        tts = PiperTTS("voice.onnx")
+        tts = PiperTTS("voice.onnx", runner=dead_runner)
         res = tts.speak("hello")
-        assert res["ok"] is False and res["error"] == "piper_not_installed"
+        assert res["ok"] is False and "piper failed" in res["error"]
 
-    def test_piper_speak_cleans_markdown(self):
+    def test_piper_speaks_via_module_form(self):
+        import pathlib
+
         calls = []
 
-        def fake_runner(cmd):
+        def fake_runner(cmd, stdin_text=""):
             calls.append(cmd)
-            import pathlib
+            pathlib.Path("/tmp/dexiwa_tts.wav").write_bytes(b"RIFF")
+            return 0, "", ""
 
+        tts = PiperTTS("en_US-lessac-medium", runner=fake_runner)
+        res = tts.speak("**hello** (world)")
+        assert res["ok"], res
+        # markdown stripped, text passed after -- per verified piper1-gpl CLI
+        assert calls[0] == [
+            "python3", "-m", "piper_tts", "-m", "en_US-lessac-medium",
+            "-f", "/tmp/dexiwa_tts.wav", "--", "hello world",
+        ]
+
+    def test_piper_falls_back_to_binary_form(self):
+        import pathlib
+
+        calls = []
+
+        def fake_runner(cmd, stdin_text=""):
+            calls.append(cmd)
+            if cmd[0] == "python3":
+                return 1, "", "No module named piper_tts"
             pathlib.Path("/tmp/dexiwa_tts.wav").write_bytes(b"RIFF")
             return 0, "", ""
 
         tts = PiperTTS("v.onnx", runner=fake_runner)
-        res = tts.speak("**hello** (world)")
-        assert res["ok"]
-        assert calls[0] == ["piper", "--model", "v.onnx", "--output_file", "/tmp/dexiwa_tts.wav"]
+        res = tts.speak("hi")
+        assert res["ok"], res
+        assert calls[1] == ["piper", "-m", "v.onnx", "-f", "/tmp/dexiwa_tts.wav"]
 
     def test_piper_empty_text(self):
         tts = PiperTTS("v.onnx", runner=lambda c: (0, "", ""))
