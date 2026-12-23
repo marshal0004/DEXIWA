@@ -1,0 +1,101 @@
+"""Configuration for DEXIWA.
+
+Contract (spec, checked by tests/test_config.py):
+- get_config() returns a Config with: ollama_url, brain_model, vision_model,
+  data_dir, db_path, think_for_actions, max_tool_rounds, stt_model, tts_voice.
+- $DEXIWA_HOME overrides the data directory (default ~/.local/share/dexiwa).
+- OLLAMA_HOST, if set and starting with http:// or https://, becomes ollama_url.
+- save/load round-trips every field through JSON without loss.
+- Values read only from the env/args given to get_config, never from memory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, asdict, field
+from pathlib import Path
+
+
+def _default_data_home(env: dict | None = None) -> Path:
+    env = env if env is not None else dict(os.environ)
+    override = env.get("DEXIWA_HOME", "").strip()
+    if override:
+        return Path(override)
+    home = env.get("XDG_DATA_HOME") or env.get("HOME") or str(Path.home())
+    return Path(home) / ".local" / "share" / "dexiwa"
+
+
+def _ollama_url_from_env(env: dict) -> str:
+    host = (env.get("OLLAMA_HOST") or "").strip()
+    if host.startswith("http://") or host.startswith("https://"):
+        return host.rstrip("/")
+    if host and (host.startswith("127.0.0.1") or host.startswith("localhost")):
+        # OLLAMA_HOST without a scheme, e.g. "127.0.0.1:11434"
+        return "http://" + host.rstrip("/")
+    return "http://127.0.0.1:11434"
+
+
+@dataclass
+class Config:
+    ollama_url: str = "http://127.0.0.1:11434"
+    brain_model: str = "qwen3.5:4b"
+    vision_model: str = "moondream"
+    stt_model: str = "small"          # faster-whisper model size
+    stt_compute: str = "int8"          # faster-whisper compute type
+    tts_voice: str = ""                # piper voice name or .onnx path; "" = auto
+    data_dir: str = ""
+    think_for_actions: bool = True    # allow thinking when tools are involved
+    max_tool_rounds: int = 8           # hard cap on think->act cycles per turn
+    max_history_turns: int = 12       # short-term memory window (messages)
+    confirm_destructive: bool = True   # ask before pay/send/delete-class acts
+    fps: int = 10                     # cat animation rate
+    field_vision_swap: bool = True     # unload brain before loading vision model
+
+    db_path: str = field(init=False, default="")
+    memory_path: str = field(init=False, default="")
+
+    def resolve_paths(self) -> "Config":
+        """Fill derived paths. Idempotent; required before use of db_path."""
+        if not self.data_dir:
+            self.data_dir = str(_default_data_home())
+        base = Path(self.data_dir)
+        self.data_dir = str(base)
+        self.db_path = str(base / "dexiwa.db")
+        self.memory_path = str(base / "long_term.json")
+        return self
+
+    def to_json(self) -> str:
+        d = asdict(self)
+        return json.dumps(d, indent=2, sort_keys=True)
+
+    @staticmethod
+    def from_json(text: str) -> "Config":
+        d = json.loads(text)
+        fields = Config.__dataclass_fields__
+        known = {k for k in d if k in fields and fields[k].init}
+        cfg = Config(**{k: d[k] for k in known})
+        return cfg.resolve_paths()
+
+
+def get_config(env: dict | None = None, overrides: dict | None = None) -> Config:
+    env = env if env is not None else dict(os.environ)
+    cfg = Config()
+    cfg.ollama_url = _ollama_url_from_env(env)
+    cfg.data_dir = str(_default_data_home(env))
+    cfg.resolve_paths()
+
+    # persisted user overrides, if present
+    overrides_path = Path(cfg.data_dir) / "config.json"
+    if overrides_path.is_file():
+        try:
+            cfg = Config.from_json(overrides_path.read_text())
+        except (ValueError, TypeError):
+            pass  # corrupt file: fall back to defaults rather than crash
+    if overrides:
+        for k, v in overrides.items():
+            if hasattr(cfg, k):
+                setattr(cfg, k, v)
+    cfg.ollama_url = _ollama_url_from_env(env)  # env always wins over file
+    cfg.resolve_paths()
+    return cfg

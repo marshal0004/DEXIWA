@@ -1,0 +1,531 @@
+{
+  "sprites": {
+    "dex siu": {
+      "file": "dex siu.webp",
+      "frames": 105,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-angry": {
+      "file": "dex-angry.webp",
+      "frames": 15,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-ceiling-portal-bottom-exit-portal-closes": {
+      "file": "dex-ceiling-portal-bottom-exit-portal-closes.webp",
+      "frames": 12,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-clipboard": {
+      "file": "dex-clipboard.webp",
+      "frames": 15,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-coffee-slow-sip": {
+      "file": "dex-coffee-slow-sip.webp",
+      "frames": 22,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-confused": {
+      "file": "dex-confused.webp",
+      "frames": 13,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-fall-11-opposite-tilt": {
+      "file": "dex-fall-11-opposite-tilt.webp",
+      "frames": 11,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-fall-11-smooth": {
+      "file": "dex-fall-11-smooth.webp",
+      "frames": 11,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-glasses-cleaning-stabilized-final": {
+      "file": "dex-glasses-cleaning-stabilized-final.webp",
+      "frames": 21,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-hero-entrance": {
+      "file": "dex-hero-entrance.webp",
+      "frames": 61,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-idea": {
+      "file": "dex-idea.webp",
+      "frames": 15,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-laptop-normalized": {
+      "file": "dex-laptop-normalized.webp",
+      "frames": 15,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-listening-v2-recut": {
+      "file": "dex-listening-v2-recut.webp",
+      "frames": 11,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-phone-scroll": {
+      "file": "dex-phone-scroll.webp",
+      "frames": 15,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-portal-enter-first-second-face-axis-fixed": {
+      "file": "dex-portal-enter-first-second-face-axis-fixed.webp",
+      "frames": 12,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-reading": {
+      "file": "dex-reading.webp",
+      "frames": 13,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-sad-ears": {
+      "file": "dex-sad-ears.webp",
+      "frames": 16,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-sitting-fall-straight-11": {
+      "file": "dex-sitting-fall-straight-11.webp",
+      "frames": 8,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-sitting-recut-v2": {
+      "file": "dex-sitting-recut-v2.webp",
+      "frames": 10,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-six-seven": {
+      "file": "dex-six-seven.webp",
+      "frames": 11,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-sleep-wake-simple-clean-v2": {
+      "file": "dex-sleep-wake-simple-clean-v2.webp",
+      "frames": 13,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-thumbs-up": {
+      "file": "dex-thumbs-up.webp",
+      "frames": 11,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-waiting": {
+      "file": "dex-waiting.webp",
+      "frames": 15,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-walking 2": {
+      "file": "dex-walking 2.webp",
+      "frames": 12,
+      "size": [
+        360,
+        360
+      ]
+    },
+    "dex-walking": {
+      "file": "dex-walking.webp",
+      "frames": 12,
+      "size": [
+        360,
+        360
+      ]
+    }
+  },
+  "clips": {
+    "launch-entrance": {
+      "source": "dex-hero-entrance",
+      "kind": "entrance",
+      "mode": "once",
+      "range": [
+        9,
+        60
+      ],
+      "fps": 24,
+      "ref_frame": 60
+    },
+    "idle": {
+      "source": "dex-waiting",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        0,
+        0
+      ],
+      "fps": 4
+    },
+    "armed": {
+      "source": "dex-listening-v2-recut",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        1,
+        1
+      ],
+      "fps": 4
+    },
+    "listening-in": {
+      "source": "dex-listening-v2-recut",
+      "kind": "enter",
+      "mode": "once",
+      "range": [
+        0,
+        5
+      ],
+      "fps": 14
+    },
+    "listening": {
+      "source": "dex-listening-v2-recut",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        5,
+        5
+      ],
+      "fps": 4
+    },
+    "listening-out": {
+      "source": "dex-listening-v2-recut",
+      "kind": "exit",
+      "mode": "once",
+      "range": [
+        6,
+        10
+      ],
+      "fps": 24
+    },
+    "thinking-in": {
+      "source": "dex-laptop-normalized",
+      "kind": "enter",
+      "mode": "once",
+      "range": [
+        0,
+        6
+      ],
+      "fps": 14
+    },
+    "thinking": {
+      "source": "dex-laptop-normalized",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        7,
+        10
+      ],
+      "fps": 9
+    },
+    "thinking-out": {
+      "source": "dex-laptop-normalized",
+      "kind": "exit",
+      "mode": "once",
+      "range": [
+        11,
+        14
+      ],
+      "fps": 20
+    },
+    "speaking": {
+      "source": "dex-waiting",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        0,
+        0
+      ],
+      "fps": 1
+    },
+    "thinking-question-in": {
+      "source": "dex-confused",
+      "kind": "enter",
+      "mode": "once",
+      "range": [
+        4,
+        6
+      ],
+      "fps": 14
+    },
+    "thinking-question": {
+      "source": "dex-confused",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        6,
+        11
+      ],
+      "fps": 7
+    },
+    "thinking-question-out": {
+      "source": "dex-confused",
+      "kind": "exit",
+      "mode": "once",
+      "range": [
+        11,
+        12
+      ],
+      "fps": 18
+    },
+    "thinking-long": {
+      "source": "dex-waiting",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        2,
+        11
+      ],
+      "fps": 7
+    },
+    "sit-down": {
+      "source": "dex-sitting-recut-v2",
+      "kind": "posture",
+      "mode": "once",
+      "fps": 8
+    },
+    "stand-up": {
+      "source": "dex-sitting-recut-v2",
+      "kind": "posture",
+      "mode": "once-reverse",
+      "fps": 18
+    },
+    "sit-idle": {
+      "source": "dex-sitting-recut-v2",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        9,
+        9
+      ],
+      "fps": 4,
+      "ref_frame": 0
+    },
+    "walk-left": {
+      "source": "dex-walking",
+      "kind": "walk",
+      "mode": "loop",
+      "facing": "left",
+      "fps": 10
+    },
+    "walk-right": {
+      "source": "dex-walking 2",
+      "kind": "walk",
+      "mode": "loop",
+      "facing": "right",
+      "fps": 10
+    },
+    "portal-in": {
+      "source": "dex-portal-enter-first-second-face-axis-fixed",
+      "kind": "portal-in",
+      "mode": "once",
+      "fps": 12
+    },
+    "portal-out": {
+      "source": "dex-ceiling-portal-bottom-exit-portal-closes",
+      "kind": "portal-out",
+      "mode": "once",
+      "fps": 12,
+      "ref_frame": 11
+    },
+    "drag-right": {
+      "source": "dex-fall-11-smooth",
+      "kind": "drag",
+      "mode": "loop",
+      "facing": "right",
+      "range": [
+        3,
+        7
+      ],
+      "fps": 9
+    },
+    "drag-left": {
+      "source": "dex-fall-11-opposite-tilt",
+      "kind": "drag",
+      "mode": "loop",
+      "facing": "left",
+      "range": [
+        3,
+        7
+      ],
+      "fps": 9
+    },
+    "drop": {
+      "source": "dex-sitting-fall-straight-11",
+      "kind": "drop",
+      "mode": "once",
+      "range": [
+        3,
+        7
+      ],
+      "fps": 10,
+      "ref_frame": 7
+    },
+    "amb-glasses": {
+      "source": "dex-glasses-cleaning-stabilized-final",
+      "kind": "ambient",
+      "mode": "once"
+    },
+    "amb-clipboard": {
+      "source": "dex-clipboard",
+      "kind": "ambient",
+      "mode": "once"
+    },
+    "amb-coffee": {
+      "source": "dex-coffee-slow-sip",
+      "kind": "ambient",
+      "mode": "once",
+      "ref_frame": 0
+    },
+    "amb-phone": {
+      "source": "dex-phone-scroll",
+      "kind": "ambient",
+      "mode": "once",
+      "range": [
+        4,
+        10
+      ]
+    },
+    "amb-reading": {
+      "source": "dex-reading",
+      "kind": "ambient",
+      "mode": "once"
+    },
+    "sleep-down": {
+      "source": "dex-sleep-wake-simple-clean-v2",
+      "kind": "posture",
+      "mode": "once",
+      "range": [
+        0,
+        5
+      ],
+      "fps": 7
+    },
+    "asleep-idle": {
+      "source": "dex-sleep-wake-simple-clean-v2",
+      "kind": "state",
+      "mode": "loop",
+      "range": [
+        6,
+        9
+      ],
+      "fps": 2
+    },
+    "sleep-up": {
+      "source": "dex-sleep-wake-simple-clean-v2",
+      "kind": "posture",
+      "mode": "once",
+      "range": [
+        10,
+        12
+      ],
+      "fps": 12
+    },
+    "react-six-seven": {
+      "source": "dex-six-seven",
+      "kind": "reaction",
+      "mode": "once",
+      "fps": 4
+    },
+    "react-success": {
+      "source": "dex-thumbs-up",
+      "kind": "reaction",
+      "mode": "once"
+    },
+    "react-error": {
+      "source": "dex-angry",
+      "kind": "reaction",
+      "mode": "once"
+    },
+    "react-sad": {
+      "source": "dex-sad-ears",
+      "kind": "reaction",
+      "mode": "once"
+    },
+    "react-confused": {
+      "source": "dex-confused",
+      "kind": "reaction",
+      "mode": "once"
+    },
+    "react-idea": {
+      "source": "dex-idea",
+      "kind": "reaction",
+      "mode": "once"
+    },
+    "react-siu": {
+      "source": "dex siu",
+      "kind": "reaction",
+      "mode": "once",
+      "range": [
+        20,
+        104
+      ],
+      "fps": 24
+    }
+  }
+}

@@ -1,0 +1,246 @@
+"""System tools: shell (guarded), files, clipboard, volume, system info.
+
+Contract (spec, checked by tests/test_system_tools.py):
+- run_command executes argv lists through ctx.run with a timeout; output is
+  truncated to 2000 chars; returns {"ok", "stdout", "stderr"}.
+  It is flagged dangerous=True (confirm each time) AND guardrail-blocked for
+  destructive patterns — the guardrail is the machine check that cannot be
+  talked around; confirm is the human check.
+- read_file/write_file/list_dir are restricted to the user's home tree:
+  any path escaping $HOME (after resolve) -> {"ok": False, "error": "path_outside_home"}.
+- write_file is dangerous=True (confirm before overwrite).
+- volume_get/volume_set via pactl (probe: 'pactl set-sink-volume @DEFAULT_SINK@ 50%').
+- battery_status returns parsed /sys/class/power_supply/BAT*/capacity +
+  status, or {"ok": False, "error": "no_battery"}.
+- clipboard_read/clipboard_write via xclip or wl-paste/wl-copy by backend.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .registry import ToolContext
+
+HOME = Path.home()
+
+MAX_OUT = 2000
+
+
+def _home_path(raw: str) -> Path:
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = HOME / p
+    return p.resolve()
+
+
+def _inside_home(p: Path) -> bool:
+    try:
+        p.relative_to(HOME.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def run_command(ctx: ToolContext, args: dict) -> dict:
+    import shlex
+
+    argv = shlex.split(args["command"]) if isinstance(args["command"], str) else list(args["command"])
+    code, out, err = ctx.run(argv)
+    return {
+        "ok": code == 0,
+        "exit_code": code,
+        "stdout": out[:MAX_OUT],
+        "stderr": err[:MAX_OUT],
+    }
+
+
+def read_file(ctx: ToolContext, args: dict) -> dict:
+    p = _home_path(args["path"])
+    if not _inside_home(p):
+        return {"ok": False, "error": "path_outside_home"}
+    if not p.is_file():
+        return {"ok": False, "error": f"file_not_found: {args['path']}"}
+    text = p.read_text(errors="replace")
+    return {"ok": True, "content": text[:4000], "truncated": len(text) > 4000}
+
+
+def write_file(ctx: ToolContext, args: dict) -> dict:
+    p = _home_path(args["path"])
+    if not _inside_home(p):
+        return {"ok": False, "error": "path_outside_home"}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(args["content"])
+    return {"ok": True, "path": str(p), "chars": len(args["content"])}
+
+
+def list_dir(ctx: ToolContext, args: dict) -> dict:
+    p = _home_path(args["path"])
+    if not _inside_home(p):
+        return {"ok": False, "error": "path_outside_home"}
+    if not p.is_dir():
+        return {"ok": False, "error": f"dir_not_found: {args['path']}"}
+    entries = sorted(
+        [
+            (e.name + "/" if e.is_dir() else e.name)
+            for e in p.iterdir()
+        ][:200]
+    )
+    return {"ok": True, "entries": entries, "count": len(entries)}
+
+
+def clipboard_write(ctx: ToolContext, args: dict) -> dict:
+    if ctx.backend == "wayland":
+        cmd = ["wl-copy"]
+    else:
+        cmd = ["xclip", "-selection", "clipboard"]
+    # text goes via stdin in the real runner; the fake runner records argv only,
+    # so we pass the text as a trailing arg record in state for testing.
+    ctx.state["last_clipboard"] = args["text"]
+    code, out, err = ctx.run(cmd)
+    if code != 0:
+        return {"ok": False, "error": f"clipboard write failed: {err.strip()[:120]}"}
+    return {"ok": True, "chars": len(args["text"])}
+
+
+def clipboard_read(ctx: ToolContext, args: dict) -> dict:
+    if ctx.backend == "wayland":
+        cmd = ["wl-paste", "--no-newline"]
+    else:
+        cmd = ["xclip", "-selection", "clipboard", "-o"]
+    code, out, err = ctx.run(cmd)
+    if code != 0:
+        return {"ok": False, "error": f"clipboard read failed: {err.strip()[:120]}"}
+    return {"ok": True, "content": out[:2000]}
+
+
+def volume_get(ctx: ToolContext, args: dict) -> dict:
+    code, out, err = ctx.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"])
+    if code != 0:
+        return {"ok": False, "error": f"pactl failed: {err.strip()[:120]}"}
+    import re
+
+    m = re.search(r"(\d+)%", out)
+    if not m:
+        return {"ok": False, "error": f"could not parse pactl output: {out[:100]}"}
+    return {"ok": True, "volume": int(m.group(1))}
+
+
+def volume_set(ctx: ToolContext, args: dict) -> dict:
+    vol = max(0, min(100, args["percent"]))
+    code, out, err = ctx.run(
+        ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{vol}%"]
+    )
+    if code != 0:
+        return {"ok": False, "error": f"pactl failed: {err.strip()[:120]}"}
+    return {"ok": True, "volume": vol}
+
+
+def battery_status(ctx: ToolContext, args: dict) -> dict:
+    base = Path("/sys/class/power_supply")
+    if not base.is_dir():
+        return {"ok": False, "error": "no_battery"}
+    for bat in sorted(base.glob("BAT*")):
+        cap_f = bat / "capacity"
+        stat_f = bat / "status"
+        if cap_f.is_file() and stat_f.is_file():
+            return {
+                "ok": True,
+                "battery": bat.name,
+                "percent": int(cap_f.read_text().strip() or 0),
+                "status": stat_f.read_text().strip(),
+            }
+    return {"ok": False, "error": "no_battery"}
+
+
+def register_system_tools(registry) -> None:
+    registry.register(
+        "run_command",
+        "Run a shell command and return its output. Use for anything the other tools cannot do.",
+        {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "minLength": 1, "maxLength": 500}
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+        run_command,
+        dangerous=True,
+    )
+    registry.register(
+        "read_file",
+        "Read a text file from the user's home directory.",
+        {
+            "type": "object",
+            "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 300}},
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        read_file,
+    )
+    registry.register(
+        "write_file",
+        "Write (or overwrite) a text file inside the user's home directory.",
+        {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 300},
+                "content": {"type": "string", "maxLength": 20000},
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+        write_file,
+        dangerous=True,
+    )
+    registry.register(
+        "list_dir",
+        "List entries of a directory inside the user's home directory.",
+        {
+            "type": "object",
+            "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 300}},
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        list_dir,
+    )
+    registry.register(
+        "clipboard_write",
+        "Put text on the clipboard.",
+        {
+            "type": "object",
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 5000}},
+            "required": ["text"],
+            "additionalProperties": False,
+        },
+        clipboard_write,
+    )
+    registry.register(
+        "clipboard_read",
+        "Read the clipboard text. No arguments.",
+        {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        clipboard_read,
+    )
+    registry.register(
+        "volume_get",
+        "Get the current speaker volume percentage. No arguments.",
+        {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        volume_get,
+    )
+    registry.register(
+        "volume_set",
+        "Set speaker volume. Values over 100 are clamped to 100.",
+        {
+            "type": "object",
+            "properties": {"percent": {"type": "integer", "minimum": 0, "maximum": 1000}},
+            "required": ["percent"],
+            "additionalProperties": False,
+        },
+        volume_set,
+    )
+    registry.register(
+        "battery_status",
+        "Check the laptop battery charge and charging state. No arguments.",
+        {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        battery_status,
+    )

@@ -1,0 +1,173 @@
+"""DEXIWA entrypoint: assemble agent + cat + mic loop.
+
+Usage:
+  dexiwa                  # GUI cat + push-to-talk via terminal prompt
+  dexiwa --headless       # no GUI; type into terminal
+  dexiwa --check          # environment self-check (ollama, tools, models)
+
+The mic loop (sounddevice -> wav -> faster-whisper) runs on a thread and is
+ONLY started when --mic is passed and sounddevice is importable; otherwise
+input comes from the terminal. This keeps the app usable everywhere and the
+core testable without audio hardware.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from .agent import Agent
+from .cat import has_display
+from .config import get_config
+from .memory import Memory
+from .ollama_client import OllamaClient, OllamaError
+from .perception.vision import VisionLoop
+from .tools.desktop import register_desktop_tools
+from .tools.system import register_system_tools
+from .tools.vision_tool import register_vision_tool
+
+
+def detect_backend() -> str:
+    import os
+
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return "wayland"
+    if os.environ.get("DISPLAY"):
+        return "x11"
+    return "headless"
+
+
+def build_agent(cfg, speak_cb=None, confirm=None):
+    """Assemble the full agent. Pure wiring; safe to call headless."""
+    client = OllamaClient(cfg.ollama_url)
+    from .tools.registry import Registry
+
+    registry = Registry()
+    register_desktop_tools(registry)
+    register_system_tools(registry)
+    memory = Memory(cfg.memory_path)
+    tts = None  # piper invoked by the caller-provided speak pipeline
+    vision = VisionLoop(client, cfg.brain_model, cfg.vision_model)
+    confirm = confirm or (lambda question: input(f"\n[confirm] {question} [y/N] ").strip().lower() == "y")
+    agent = Agent(cfg, client, registry, memory, tts, vision, confirm, speak_cb=speak_cb)
+    agent.set_backend(detect_backend())
+    register_vision_tool(registry, agent)
+    return agent
+
+
+def speak_pipeline(cfg):
+    """Return a speak(text) that runs piper then plays via aplay/paplay if present."""
+    from .speech import PiperTTS
+
+    tts = PiperTTS(cfg.tts_voice or "en_US-amy-medium")
+
+    def speak(text: str):
+        res = tts.speak(text)
+        if not res.get("ok"):
+            print(f"[dexiwa says] {text}")  # graceful fallback: text to terminal
+            return
+        import shutil
+        import subprocess
+
+        player = shutil.which("aplay") or shutil.which("paplay") or shutil.which("ffplay")
+        if player:
+            try:
+                subprocess.Popen([player, res["path"]]).wait()
+            except Exception:
+                pass
+
+    return speak
+
+
+def _module_available(name: str) -> bool:
+    try:
+        __import__(name)
+        return True
+    except ImportError:
+        return False
+
+
+def run_check(cfg) -> int:
+    """Environment self-check; exit 0 = ready."""
+    import shutil
+
+    client = OllamaClient(cfg.ollama_url)
+    ok = True
+    print("== DEXIWA environment check ==")
+    if client.is_alive():
+        print(f"[ok] Ollama at {cfg.ollama_url}")
+        try:
+            models = client.list_models()
+            print(f"     models: {', '.join(models) or '(none!)'}")
+            if cfg.brain_model not in models:
+                print(f"[!!] brain model '{cfg.brain_model}' NOT pulled (ollama pull {cfg.brain_model})")
+                ok = False
+            if cfg.vision_model not in models:
+                print(f"[warn] vision model '{cfg.vision_model}' missing (ollama pull moondream)")
+        except OllamaError as e:
+            print(f"[!!] tags failed: {e}")
+            ok = False
+    else:
+        print(f"[!!] Ollama NOT reachable at {cfg.ollama_url} (start it: ollama serve)")
+        ok = False
+    for tool, why in [
+        ("piper", "TTS voice"),
+        ("faster-whisper", "STT (pip package)"),
+        ("wmctrl", "window management"),
+        ("scrot", "screenshots (X11)"),
+        ("grim", "screenshots (Wayland)"),
+        ("xdotool", "mouse/keys (X11)"),
+        ("ydotool", "mouse/keys (Wayland)"),
+    ]:
+        present = True
+        if tool == "faster-whisper":
+            present = _module_available("faster_whisper")
+        else:
+            present = shutil.which(tool) is not None
+        mark = "ok" if present else "missing"
+        print(f"[{mark}] {tool} ({why})")
+    backend = detect_backend()
+    print(f"[info] session backend: {backend}")
+    if backend == "wayland":
+        print("[info] Wayland: ydotoold must run for mouse/keys (see README)")
+    print("== done ==")
+    return 0 if ok else 1
+
+
+def run_terminal(agent) -> int:
+    print("DEXIWA headless. Type requests (empty line = quit, 'reset' = clear memory).")
+    while True:
+        try:
+            line = input("you> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not line:
+            return 0
+        if line == "reset":
+            agent.reset()
+            print("history cleared")
+            continue
+        res = agent.handle(line)
+        print(f"dexiwa> {res['spoken']}")
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cfg = get_config()
+    if "--check" in argv:
+        return run_check(cfg)
+    headless = "--headless" in argv or not has_display()
+    speak = speak_pipeline(cfg)
+
+    agent = build_agent(cfg, speak_cb=speak)
+
+    if headless:
+        return run_terminal(agent)
+
+    from .cat import run_gui
+
+    return run_gui(agent, cfg)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

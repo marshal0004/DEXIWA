@@ -1,0 +1,357 @@
+"""DEXIWA's body: the REAL Dexter cat sprite player.
+
+Uses the actual dexter-code sprites (25 animated webp clips, 39 animation
+definitions parsed from the original bundle into manifest.json) with the
+exact frame ranges/fps/modes the original app used.
+
+Layout of assets: dexiwa/assets/cat/<name>.webp + manifest.json,
+plus cat-still.png for the tray icon. (Extracted from the user's own
+dexter-code repo dist snapshot.)
+
+Contract (checked by tests/test_cat_sprites.py, no Qt needed):
+- ClipBook.load() parses manifest.json; clip(name) returns the definition
+  dict and raises KeyError for unknown clips.
+- SpriteBook.frame(sprite, idx) decodes any frame of a webp via PIL, wraps
+  idx modulo the real frame count; missing file raises FileNotFoundError.
+- AnimPlayer pure logic: play(clip) starts a clip; tick() advances per clip
+  fps; loop clips wrap in [range]; once clips stop at range end and set
+  done=True; after done, the window falls back to idle.
+- state_to_clip maps agent states -> clip names; unknown state raises.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ASSETS_DIR = Path(__file__).parent / "assets" / "cat"
+
+
+class ClipBook:
+    def __init__(self, clips: dict, sprites: dict):
+        self.clips = clips
+        self.sprites = sprites  # name -> {file, frames, size}
+
+    @staticmethod
+    def load(manifest_path: str | Path | None = None) -> "ClipBook":
+        p = Path(manifest_path) if manifest_path else ASSETS_DIR / "manifest.json"
+        data = json.loads(p.read_text())
+        return ClipBook(data["clips"], data["sprites"])
+
+    def clip(self, name: str) -> dict:
+        if name not in self.clips:
+            raise KeyError(f"unknown clip: {name}")
+        return self.clips[name]
+
+    def has(self, name: str) -> bool:
+        return name in self.clips
+
+    def frame_count(self, name: str) -> int:
+        c = self.clip(name)
+        sprite = self.sprites.get(c["source"], {})
+        return sprite.get("frames", 1)
+
+
+@dataclass
+class SpriteFrameSource:
+    """One webp + its decoded frames (PIL), cached in RAM."""
+
+    path: Path
+    frames: list = field(default_factory=list)
+    n: int = 0
+    duration_ms: list = field(default_factory=list)
+
+    def ensure(self):
+        if self.frames:
+            return
+        from PIL import Image
+
+        im = Image.open(self.path)
+        self.n = getattr(im, "n_frames", 1)
+        for i in range(self.n):
+            im.seek(i)
+            self.frames.append(im.convert("RGBA"))
+            self.duration_ms.append(im.info.get("duration", 100))
+
+    def frame(self, idx: int):
+        self.ensure()
+        return self.frames[idx % self.n]
+
+
+class SpriteBook:
+    def __init__(self, assets_dir: Path):
+        self.dir = Path(assets_dir)
+        self._cache: dict[str, SpriteFrameSource] = {}
+
+    @staticmethod
+    def load(assets_dir: str | Path | None = None) -> "SpriteBook":
+        d = Path(assets_dir) if assets_dir else ASSETS_DIR
+        return SpriteBook(d)
+
+    def source(self, sprite_name: str) -> SpriteFrameSource:
+        if sprite_name not in self._cache:
+            p = self.dir / f"{sprite_name}.webp"
+            if not p.is_file():
+                raise FileNotFoundError(f"sprite missing: {p}")
+            self._cache[sprite_name] = SpriteFrameSource(p)
+        return self._cache[sprite_name]
+
+    def frame(self, sprite_name: str, idx: int):
+        return self.source(sprite_name).frame(idx)
+
+
+class AnimPlayer:
+    """Pure animation logic. tick() advances; paints pull (sprite, frame)."""
+
+    def __init__(self, book: ClipBook):
+        self.book = book
+        self.current: str | None = None
+        self.frame_idx = 0
+        self.tick_count = 0
+        self.done = False
+        self.fps_override: int | None = None
+
+    def play(self, clip: str, fps: int | None = None):
+        if not self.book.has(clip):
+            raise KeyError(f"unknown clip: {clip}")
+        if self.current == clip and not self.done:
+            return  # already playing
+        self.current = clip
+        self.frame_idx = 0
+        self.tick_count = 0
+        self.done = False
+        self.fps_override = fps
+
+    def _clip_def(self) -> dict:
+        return self.book.clip(self.current)
+
+    def _range(self) -> tuple[int, int]:
+        d = self._clip_def()
+        r = d.get("range")
+        if r:
+            return r[0], r[1]
+        n = self.book.frame_count(self.current)
+        return 0, n - 1
+
+    def tick(self):
+        """Advance one frame (caller drives the timer at the clip fps)."""
+        if self.current is None:
+            return
+        self.tick_count += 1
+        d = self._clip_def()
+        lo, hi = self._range()
+        if d.get("mode", "loop").startswith("once"):
+            if self.frame_idx < hi:
+                self.frame_idx += 1
+                if self.frame_idx >= hi and d.get("mode") in ("once", "once-reverse"):
+                    self.done = True
+            else:
+                self.done = True
+        else:  # loop
+            self.frame_idx = lo + ((self.frame_idx + 1 - lo) % (hi - lo + 1))
+
+    def frame(self):
+        if self.current is None:
+            return None
+        lo, hi = self._range()
+        return lo, hi, min(self.frame_idx, hi)
+
+    def fps(self) -> int:
+        if self.fps_override:
+            return self.fps_override
+        return self._clip_def().get("fps", 8)
+
+    def sprite_name(self) -> str:
+        return self._clip_def()["source"]
+
+
+STATE_CLIPS = {
+    "idle": "idle",
+    "armed": "armed",
+    "listening": "listening",
+    "listening_in": "listening-in",
+    "listening_out": "listening-out",
+    "thinking": "thinking",
+    "thinking_in": "thinking-in",
+    "thinking_out": "thinking-out",
+    "speaking": "speaking",
+    "walk_left": "walk-left",
+    "walk_right": "walk-right",
+    "drag_left": "drag-left",
+    "drag_right": "drag-right",
+    "sleep": "asleep-idle",
+    "sleep_down": "sleep-down",
+    "sleep_up": "sleep-up",
+    "sit_down": "sit-down",
+    "sit_idle": "sit-idle",
+    "stand_up": "stand-up",
+    "portal_in": "portal-in",
+    "portal_out": "portal-out",
+    "drop": "drop",
+    "thumbs_up": "react-success",
+    "idea": "react-idea",
+    "confused": "react-confused",
+    "sad": "react-sad",
+    "angry": "react-error",
+    "coffee": "amb-coffee",
+    "reading": "amb-reading",
+    "glasses": "amb-glasses",
+    "phone": "amb-phone",
+    "clipboard": "amb-clipboard",
+    "hero": "launch-entrance",
+    "siu": "react-siu",
+    "six_seven": "react-six-seven",
+}
+
+
+def state_to_clip(state: str) -> str:
+    """Agent state name -> Dexter clip name (KeyError on unknown)."""
+    return STATE_CLIPS[state]
+
+
+def has_display() -> bool:
+    import os
+
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def run_gui(agent=None, cfg=None) -> int:
+    """The real-Dexter overlay window. Needs a display; returns Qt exit code."""
+    if not has_display():
+        raise RuntimeError("no DISPLAY/WAYLAND_DISPLAY: use --headless")
+    from PyQt6.QtCore import Qt, QTimer
+    from PyQt6.QtGui import QColor, QFont, QImage, QIcon, QPainter, QPen, QPixmap
+    from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+
+    book = ClipBook.load()
+    sprites = SpriteBook.load()
+
+    class CatWindow(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.setWindowTitle("DEXIWA")
+            self.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.Tool
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.resize(200, 230)
+            self._drag = None
+            self.player = AnimPlayer(book)
+            self.player.play("idle")
+            self.bubble_text = ""
+            self.bubble_until = 0.0
+            self._last_frame_time = 0.0
+            self._qt_frames: dict[tuple, QImage] = {}
+
+            self.timer = QTimer(self)
+            self.timer.timeout.connect(self._tick)
+            self.timer.start(40)
+
+        # ---- agent hooks ----
+        def say(self, text: str):
+            self.bubble_text = text
+            self.bubble_until = time.time() + max(4, min(14, 0.05 * len(text)))
+            self.set_state("speaking")
+
+        def listening(self, on: bool):
+            self.set_state("listening_in" if on else "listening_out")
+
+        def thinking(self, on: bool):
+            self.set_state("thinking_in" if on else "thinking_out")
+
+        def set_state(self, state: str):
+            try:
+                clip = state_to_clip(state)
+            except KeyError:
+                return
+            self.player.play(clip)
+
+        # ---- animation ----
+        def _tick(self):
+            now = time.monotonic()
+            interval = 1.0 / max(1, self.player.fps())
+            if now - self._last_frame_time >= interval:
+                self._last_frame_time = now
+                self.player.tick()
+                if self.player.done:
+                    self.set_state("idle")
+                self.update()
+
+        def _qt_frame(self, sprite: str, idx: int) -> QImage:
+            key = (sprite, idx)
+            if key not in self._qt_frames:
+                pil = sprites.frame(sprite, idx)
+                data = pil.tobytes("raw", "RGBA")
+                img = QImage(
+                    data, pil.width, pil.height, 4 * pil.width,
+                    QImage.Format.Format_RGBA8888,
+                )
+                self._qt_frames[key] = img.copy()  # detach from temp buffer
+            return self._qt_frames[key]
+
+        # ---- drag ----
+        def mousePressEvent(self, e):
+            self._drag = e.globalPosition().toPoint() - self.pos()
+            self.set_state("drag_left")
+
+        def mouseMoveEvent(self, e):
+            if self._drag is not None:
+                self.move(e.globalPosition().toPoint() - self._drag)
+
+        def mouseReleaseEvent(self, e):
+            self._drag = None
+            self.set_state("idle")
+
+        # ---- paint ----
+        def paintEvent(self, _):
+            f = self.player.frame()
+            if f is None:
+                return
+            _lo, _hi, idx = f
+            sprite = self.player.sprite_name()
+            img = self._qt_frame(sprite, idx)
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.drawImage(self.rect(), img)
+            if self.bubble_text and time.time() < self.bubble_until:
+                self._draw_bubble(p)
+
+        def _draw_bubble(self, p: QPainter):
+            text = self.bubble_text
+            shown = text if len(text) <= 90 else text[:88] + "…"
+            p.setFont(QFont("Sans-serif", 10))
+            rect = p.boundingRect(self.width() - 190, 10, 180, 100, 0, shown)
+            p.setPen(QPen(QColor(60, 40, 100), 2))
+            p.setBrush(QColor(255, 255, 255, 235))
+            p.drawRoundedRect(rect.adjusted(-8, -4, 8, 8), 12, 12)
+            p.setPen(QPen(QColor(40, 30, 70)))
+            p.drawText(rect, shown)
+
+    app = QApplication.instance() or QApplication([])
+    win = CatWindow()
+    win.show()
+
+    # tray: the real cat still as the icon
+    icon_pixmap = QPixmap(str(ASSETS_DIR / "cat-still.png"))
+    if icon_pixmap.isNull():
+        icon_pixmap = QPixmap(64, 64)
+        icon_pixmap.fill(QColor(150, 110, 220))
+    tray = QSystemTrayIcon(QIcon(icon_pixmap.scaled(64, 64)))
+    menu = QMenu()
+    quit_a = menu.addAction("Quit DEXIWA")
+    quit_a.triggered.connect(app.quit)
+    tray.setContextMenu(menu)
+    tray.setToolTip("DEXIWA — local desktop cat")
+    tray.show()
+    tray.activated.connect(
+        lambda r: win.show() if r != QSystemTrayIcon.ActivationReason.Context else None
+    )
+
+    if agent is not None:
+        agent.speak_cb = lambda text: win.say(text)
+
+    return app.exec()

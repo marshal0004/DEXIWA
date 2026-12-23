@@ -1,0 +1,30 @@
+[project]
+name = "dexiwa"
+version = "0.1.0"
+description = "Dexter's body, Jiwa's hands — local-only desktop AI cat"
+requires-python = ">=3.10"
+dependencies = [
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+voice = [
+    "faster-whisper>=1.0",
+    "piper-tts>=1.2",
+    "sounddevice>=0.4.6",
+]
+gui = ["PyQt6>=6.6"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+dexiwa = "dexiwa.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["dexiwa*"]
+
+[tool.setuptools.package-data]
+dexiwa = ["assets/cat/*.webp", "assets/cat/*.json", "assets/cat/*.onnx", "assets/*.png"]

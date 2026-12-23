@@ -1,0 +1,12 @@
+{
+ "keyword": "Hey Dexter",
+ "sample_rate": 16000,
+ "window_samples": 25600,
+ "hop_samples": 1280,
+ "threshold": 0.88,
+ "consecutive": 2,
+ "refractory_ms": 1500,
+ "input": "audio",
+ "output": "prob",
+ "checkpoint": "runs/v10b/last.pt"
+}
