@@ -108,16 +108,25 @@ router). If the 0.8B mis-routes on your machine, lower
 escalate more — then check `~/.local/share/dexiwa/latency.jsonl` to see
 which tier each request actually took.
 
-**NOT `jaredpalmer/kev-0.8b`.** If you have seen "Kev-0.8B" benchmarks
-(decision-v7 0.827/0.838 acc, transfer-v4 0.648/0.697 OOD): that is a
-*different model* — a rank-16 LoRA decision adapter on the frozen
-`Qwen/Qwen3.5-0.8B-Base`, served by its own stack
-(`github.com/jaredpalmer/kev`, System One API, CUDA/MLX/CPU). There is
-no GGUF and no `ollama pull` for it, and it cannot run inside Ollama:
-it answers typed questions with calibrated probabilities in one forward
-pass instead of generating text. What DEXIWA's router uses is the plain
-Qwen3.5-0.8B **chat** model with a JSON few-shot prompt — same base
-family, different checkpoint, different serving path.
+**`qwen3.5:0.8b` is NOT `jaredpalmer/kev-0.8b`.** If you have seen
+"Kev-0.8B" benchmarks (decision-v7 0.827/0.838 acc, transfer-v4
+0.648/0.697 OOD): those belong to a different checkpoint — a rank-16
+LoRA decision adapter on the frozen `Qwen/Qwen3.5-0.8B-Base` that
+answers typed questions (noul/choice/score) with calibrated
+probabilities in one forward pass instead of generating text.
+
+The real Kev-0.8B **is** on Ollama now, but under its own name:
+`ollama pull kev:0.8b-q8_0` (812MB, Q8_0, needs Ollama >= 0.40.4;
+`ollama pull kev` alone gets the 9B default — wrong one for a laptop).
+It does not speak `/api/chat` and has no think parameter — you call
+`/v1/systemone` with a state + typed questions. So it is still not a
+drop-in swap for the router lane: `decision.py` prompts a chat model
+for JSON and parses text, while Kev scores options you supply. Wiring
+Kev in means a new client method for `/v1/systemone` and rethinking
+`decision_threshold` (Kev's "confidence" measures how concentrated the
+options are, not how likely the answer is right). Until that lane
+exists, the router stays `qwen3.5:0.8b` chat — same base family,
+different checkpoint, different serving path.
 
 Without a decision model (`"decision_model": ""`), DEXIWA uses the
 instant grammar + big brain only — everything still works, just slower
