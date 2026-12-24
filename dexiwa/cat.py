@@ -217,6 +217,41 @@ def has_display() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def create_tray(app, win, icon, tray_cls, menu_cls, tooltip="DEXIWA — local desktop cat"):
+    """Create the tray icon only if the desktop actually has a system tray.
+
+    Root cause this guards: on Wayland/GNOME (no StatusNotifierWatcher
+    registered on the session bus) Qt's DBus tray backend fails with
+    "org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable".
+
+    Contract (checked by tests/test_tray.py with fake Qt classes, no display):
+    - precondition: app and win are live Qt objects, icon is a QIcon.
+    - postcondition (tray available): returns the tray object; its context
+      menu contains "Quit DEXIWA" wired to app.quit; tooltip is set; show()
+      was called exactly once; win is NOT touched (frame condition).
+    - postcondition (tray unavailable): returns None; tray_cls is never
+      constructed; nothing is shown; win and app are unchanged.
+    - postcondition (Qt raises anything): same as unavailable, no exception
+      escapes.
+    - totality: never raises.
+    """
+    try:
+        if not tray_cls.isSystemTrayAvailable():
+            print("[info] no system tray on this desktop — right-click the cat to quit")
+            return None
+        tray = tray_cls(icon)
+        menu = menu_cls()
+        quit_a = menu.addAction("Quit DEXIWA")
+        quit_a.triggered.connect(app.quit)
+        tray.setContextMenu(menu)
+        tray.setToolTip(tooltip)
+        tray.show()
+        return tray
+    except Exception as e:  # Qt backend errors must never kill the cat
+        print(f"[info] system tray unavailable ({type(e).__name__}) — right-click the cat to quit")
+        return None
+
+
 def run_gui(agent=None, cfg=None) -> int:
     """The real-Dexter overlay window. Needs a display; returns Qt exit code."""
     if not has_display():
@@ -306,6 +341,14 @@ def run_gui(agent=None, cfg=None) -> int:
             self._drag = None
             self.set_state("idle")
 
+        def contextMenuEvent(self, e):
+            # Fallback quit path for desktops without a system tray.
+            m = QMenu()
+            m.addAction("Hide cat").triggered.connect(self.hide)
+            m.addAction("Show cat").triggered.connect(self.show)
+            m.addAction("Quit DEXIWA").triggered.connect(QApplication.instance().quit)
+            m.exec(e.globalPos())
+
         # ---- paint ----
         def paintEvent(self, _):
             f = self.player.frame()
@@ -340,16 +383,17 @@ def run_gui(agent=None, cfg=None) -> int:
     if icon_pixmap.isNull():
         icon_pixmap = QPixmap(64, 64)
         icon_pixmap.fill(QColor(150, 110, 220))
-    tray = QSystemTrayIcon(QIcon(icon_pixmap.scaled(64, 64)))
-    menu = QMenu()
-    quit_a = menu.addAction("Quit DEXIWA")
-    quit_a.triggered.connect(app.quit)
-    tray.setContextMenu(menu)
-    tray.setToolTip("DEXIWA — local desktop cat")
-    tray.show()
-    tray.activated.connect(
-        lambda r: win.show() if r != QSystemTrayIcon.ActivationReason.Context else None
-    )
+    tray = create_tray(app, win, QIcon(icon_pixmap.scaled(64, 64)), QSystemTrayIcon, QMenu)
+    if tray is not None:
+        tray.activated.connect(
+            lambda r: win.show() if r != QSystemTrayIcon.ActivationReason.Context else None
+        )
+
+    # Ctrl+C in the terminal must quit the app (Qt swallows SIGINT otherwise;
+    # the 40ms animation timer keeps Python running so the handler fires).
+    import signal
+
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
 
     if agent is not None:
         agent.speak_cb = lambda text: win.say(text)

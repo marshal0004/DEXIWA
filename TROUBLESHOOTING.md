@@ -106,12 +106,38 @@ tools (home-dir only), or run the command yourself.
 ## 8. The tests (sanity of the install)
 
 ```bash
-python -m pytest tests/ -q     # must be 139 passed
+python -m pytest tests/ -q     # must be 157 passed
 python3 scripts/mutation_gate.py  # must catch 5/5 mutants, then green
 ```
 
 If either fails after your local edits, `git stash` your changes and re-run
 to see whether the breakage is yours or upstream's.
+
+## 8b. Startup prints a D-Bus tray error (Wayland / GNOME)
+
+```
+QDBusTrayIcon encountered a D-Bus error:
+QDBusError("org.freedesktop.DBus.Error.ServiceUnknown", "The name is not activatable")
+```
+
+**Root cause:** not a DEXIWA bug in the brain or the cat — your desktop has
+no system tray. Qt's tray icon uses the StatusNotifierItem protocol, which
+needs a session-bus service named `org.kde.StatusNotifierWatcher`. GNOME
+(without the AppIndicator extension), and most minimal Wayland compositors,
+do not run one, so the D-Bus name "is not activatable". The warning came
+from Qt, not from a crash.
+
+**What DEXIWA does now:** it asks Qt `isSystemTrayAvailable()` first and
+skips the tray entirely when the answer is no (printing one
+`[info] no system tray ...` line instead of the DBus error). The cat window
+itself is unaffected.
+
+**How to quit without a tray:** right-click the cat → *Quit DEXIWA*, or
+press Ctrl+C in the terminal it was started from.
+
+**If you want the tray icon anyway:** install a StatusNotifierWatcher —
+on GNOME the *AppIndicator and KStatusNotifierItem Support* extension; on
+KDE Plasma it is built in.
 
 ## 9. What to send me when reporting an issue
 
