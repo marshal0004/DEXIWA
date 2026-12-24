@@ -23,6 +23,9 @@ no audio hardware needed):
     non-empty. Transcription errors are printed and swallowed; they never
     kill the listener and never call on_text.
   - stop() is idempotent; after it returns, no further on_text fires.
+  - muted=True drops frames in the audio callback (before the VAD): no
+    segment opens, nothing is transcribed; setting muted=False resumes
+    normal operation on the next block. Toggle-friendly for hotkeys.
 - No audio library is imported at module top (sd is injected or imported
   lazily inside start()), mirroring speech.py's discipline.
 """
@@ -92,6 +95,7 @@ class MicListener:
         self.sd = sd
         self.rate = rate
         self.block_ms = block_ms
+        self.muted = False  # hotkey toggle: drop frames while True
         self._stream = None
         self._worker = None
         self._stop = threading.Event()
@@ -146,6 +150,8 @@ class MicListener:
     # ---- audio thread ----
     def _audio_cb(self, indata, frames, time_info, status):
         """PortAudio callback: fast only — RMS + VAD + buffering."""
+        if self.muted:
+            return  # dropped: the cat pretends to be asleep
         try:
             pcm = bytes(indata.tobytes())
         except Exception:

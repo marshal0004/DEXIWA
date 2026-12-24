@@ -203,6 +203,20 @@ class TestMicListener:
         assert got == []
         lis.stop()
 
+    def test_mute_blocks_and_unmute_resumes(self):
+        got = []
+        lis, _ = self._make(lambda t: got.append(t))
+        assert lis.start() is True
+        lis.muted = True
+        feed(lis, tone(1000, 0.3) + silence(800))
+        _time = __import__("time")
+        _time.sleep(0.3)
+        assert got == []  # muted: frames dropped before the VAD
+        lis.muted = False
+        feed(lis, tone(1000, 0.3) + silence(800))
+        assert self._wait(lambda: got == ["hello cat"])
+        lis.stop()
+
     def test_stop_is_idempotent(self):
         lis, _ = self._make(lambda t: None)
         lis.start()

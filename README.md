@@ -83,6 +83,24 @@ Mic needs `pip install sounddevice` plus PipeWire/PulseAudio. When the mic
 is on you will see `[mic] listening — just talk to the cat`; end a request
 with a short pause (~0.6s of silence) and Dexter will think, act, and speak.
 
+### Hotkeys & always-active
+
+The cat is **always active** while running: mic always listening (VAD cuts
+your sentences), no wake word needed yet. Two hotkey paths:
+
+- **Mic mute hotkey** — bind any key in your compositor/DE settings to
+  `scripts/dexiwa-mic-toggle.sh` (GNOME: Settings → Keyboard → Custom
+  Shortcuts; Hyprland/sway: a `bind`/`bindsym` line — examples inside the
+  script). The cat mutes/unmutes instantly and confirms by voice.
+- **Right-click the cat** — Mute mic / Hide / Show / Quit menu.
+
+### Autostart on login
+
+Copy `scripts/dexiwa-autostart.desktop` to `~/.config/autostart/` after
+editing its `Exec`/`Path` lines to your real DEXIWA folder. On Wayland,
+mouse/keyboard control additionally needs `ydotoold` running
+(TROUBLESHOOTING.md §7b).
+
 Talk to him in the terminal or by mic. Say things like:
 - "open firefox and search for cat toys"
 - "what's on my screen?"  (uses moondream; Dexter thinks ~10-30s on the swap)

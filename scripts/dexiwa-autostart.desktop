@@ -1,0 +1,18 @@
+# DEXIWA autostart — make the cat run on every login.
+#
+# 1. Edit the Exec/Path lines below to YOUR real DEXIWA folder.
+# 2. Copy this file to ~/.config/autostart/dexiwa.desktop
+#
+#    cp dexiwa-autostart.desktop ~/.config/autostart/dexiwa.desktop
+#
+# Wayland note: mouse/keyboard tools also need ydotoold running
+# (see TROUBLESHOOTING.md section 7b for the one-time setup).
+
+[Desktop Entry]
+Type=Application
+Name=DEXIWA
+Comment=Local desktop AI cat (qwen3:4b + moondream, fully offline)
+Exec=python -m dexiwa.main
+Path=/home/YOURUSER/DEXIWA-main
+Terminal=false
+X-GNOME-Autostart-enabled=true

@@ -370,10 +370,21 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         def contextMenuEvent(self, e):
             # Fallback quit path for desktops without a system tray.
             m = QMenu()
+            mic = getattr(self, "mic", None)
+            if mic is not None:
+                label = "Mute mic" if not mic.muted else "Unmute mic"
+                m.addAction(label).triggered.connect(
+                    lambda: (setattr(mic, "muted", not mic.muted), self._mic_state())
+                )
             m.addAction("Hide cat").triggered.connect(self.hide)
             m.addAction("Show cat").triggered.connect(self.show)
             m.addAction("Quit DEXIWA").triggered.connect(QApplication.instance().quit)
             m.exec(e.globalPos())
+
+        def _mic_state(self):
+            mic = getattr(self, "mic", None)
+            if mic is not None:
+                self.say("mic muted" if mic.muted else "listening again")
 
         # ---- paint ----
         def paintEvent(self, _):
@@ -452,6 +463,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 busy.release()
 
         mic_started = False
+        mic = None
         if use_mic:
             try:
                 from .perception.mic import MicListener
@@ -462,8 +474,20 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 mic_started = mic.start()
             except Exception as e:
                 print(f"[mic] unavailable: {e}")
+        win.mic = mic
         if mic_started:
             print("[mic] listening — just talk to the cat")
+
+            # Global hotkey: any keybind can run scripts/dexiwa-mic-toggle.sh,
+            # which sends SIGUSR1 — the cat mutes/unmutes instantly. This is the
+            # Wayland-safe way to have a hotkey (apps cannot grab global keys).
+            def _toggle_mic(signum, frame):
+                mic.muted = not mic.muted
+                events.put(("say", "mic muted" if mic.muted else "listening again"))
+
+            import signal as _signal
+
+            _signal.signal(_signal.SIGUSR1, _toggle_mic)
         elif sys.stdin is not None and sys.stdin.isatty():
             # terminal fallback: type to the cat while the mic is dead
             def _stdin_loop():
