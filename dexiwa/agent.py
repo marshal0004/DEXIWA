@@ -8,6 +8,12 @@ The loop (Jiwa-style, verified Ollama shapes):
    (max_tool_rounds cap)
 4. final reply: strip thinking, speak via TTS
 
+HARD RULE (live failure 2026-12-24: think-mode on CPU = 30-40s silent
+stall): the brain is ALWAYS called with think=False on every round.
+`cfg.think_for_actions` is deprecated and ignored; there is no config
+path back to thinking. Speed comes from the fast layers and the tool
+loop, never from chain-of-thought.
+
 Contract (spec, checked by tests/test_agent.py):
 - Agent(cfg, client, registry, memory, tts, vision, confirm, speak_cb)
   with a fake client executes the full loop and:
@@ -57,7 +63,7 @@ class Agent:
         self.confirm = confirm
         self.speak_cb = speak_cb or self._default_speak
         # progress hook: called with a short human-readable status line at
-        # lane transitions (e.g. "[brain] thinking with qwen3:4b ...").
+        # lane transitions (e.g. "[brain] answering with qwen3:4b ...").
         # Pure UI feedback; never affects routing or the reply.
         self.status_cb = status_cb or (lambda msg: None)
         self.history: list[dict] = []
@@ -101,7 +107,11 @@ class Agent:
     def set_backend(self, backend: str):
         self.ctx.backend = backend
 
-    def _chat(self, think: bool):
+    def _chat(self):
+        """One brain call. think=False is a HARD RULE, not a config option:
+        the 4B brain on a CPU laptop must never burn 30-40s on a thinking
+        block (live failure 2026-12-24). Speed comes from the tool loop and
+        the fast layers, never from chain-of-thought."""
         msgs = (
             [{"role": "system", "content": system_prompt(self.registry.tool_names())}]
             + self.history[-self.cfg.max_history_turns :]
@@ -110,7 +120,8 @@ class Agent:
             self.cfg.brain_model,
             msgs,
             tools=self.registry.schemas(),
-            think=think,
+            think=False,
+            keep_alive=getattr(self.cfg, "brain_keep_alive", "5m"),
         )
 
     def handle(self, text: str) -> dict:
@@ -153,10 +164,10 @@ class Agent:
             # Make the slow lane visible the moment it starts: a silent 30-40s
             # wait on a CPU-only box is indistinguishable from a hang (and got
             # Ctrl+C'd exactly that way on 2026-12-24).
-            self.status_cb(f"[brain] thinking with {self.cfg.brain_model} ...")
+            self.status_cb(f"[brain] answering with {self.cfg.brain_model} (no thinking) ...")
             self._add_user(text)
             for _round in range(self.cfg.max_tool_rounds):
-                reply = self._chat(think=self.cfg.think_for_actions)
+                reply = self._chat()
                 if _round == 0:
                     clocks["model_first"] = _now()
                 self.history.append(reply)

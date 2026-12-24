@@ -101,12 +101,15 @@ Fixes already in the code (this failure is what they came from):
   (`what is my battery`, `how much battery is left`, `battery level`, ...),
   so these never reach a model at all.
 - Lane transitions now print a status line the moment they happen:
-  `[fast] asking qwen3.5:0.8b ...` / `[brain] thinking with qwen3:4b ...`.
-  If you ever see `[brain]` on a battery-style question again, the phrasing
-  fell through the grammar — report it as a bug.
-- If the big brain feels too slow generally, set `"think_for_actions":
-  false` in `~/.local/share/dexiwa/config.json` (it trades some planning
-  quality for a much faster reply on CPU).
+  `[fast] asking qwen3.5:0.8b ...` / `[brain] answering with qwen3:4b
+  (no thinking) ...`. If you ever see `[brain]` on a battery-style
+  question again, the phrasing fell through the grammar — report it as
+  a bug.
+- The 4B brain is ALWAYS called with `think: false` — a hard rule in
+  code, not a config option (`think_for_actions` is deprecated and
+  ignored). No more 30-40s thinking blocks on CPU, ever.
+- `brain_keep_alive: "5m"` (was 30m) — Ollama frees the brain's RAM
+  25 minutes sooner. On very tight RAM set `"1m"`.
 
 ## 5. Fast lane action failed ("That failed, meow.")
 

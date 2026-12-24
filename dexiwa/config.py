@@ -2,7 +2,8 @@
 
 Contract (spec, checked by tests/test_config.py):
 - get_config() returns a Config with: ollama_url, brain_model, vision_model,
-  data_dir, db_path, think_for_actions, max_tool_rounds, stt_model, tts_voice.
+  data_dir, db_path, max_tool_rounds, stt_model, tts_voice, brain_keep_alive.
+  (think_for_actions is deprecated: kept for old config.json files, ignored.)
 - $DEXIWA_HOME overrides the data directory (default ~/.local/share/dexiwa).
 - OLLAMA_HOST, if set and starting with http:// or https://, becomes ollama_url.
 - save/load round-trips every field through JSON without loss.
@@ -45,7 +46,7 @@ class Config:
     stt_compute: str = "int8"          # faster-whisper compute type
     tts_voice: str = ""                # piper voice name or .onnx path; "" = auto
     data_dir: str = ""
-    think_for_actions: bool = True    # allow thinking when tools are involved
+    think_for_actions: bool = False   # DEPRECATED, ignored: brain ALWAYS runs think=False
     max_tool_rounds: int = 8           # hard cap on think->act cycles per turn
     max_history_turns: int = 12       # short-term memory window (messages)
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
@@ -54,6 +55,7 @@ class Config:
     decision_model: str = "qwen3.5:0.8b"      # small fast router; "" = disabled
     decision_threshold: float = 0.75   # confidence needed to act without the big LLM
     fast_path: bool = True             # instant grammar + decision routing layer
+    brain_keep_alive: str = "5m"      # brain hold time; smaller = RAM freed sooner
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

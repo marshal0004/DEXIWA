@@ -288,7 +288,9 @@ def make_agent(script, confirm=lambda q: True, cfg_extra=None, decision_content=
     class Seq:
         def __init__(self):
             self.n = 0
+            self.bodies = []      # every /api/chat body, for think/keep_alive contracts
         def __call__(self, url, body):
+            self.bodies.append(body)
             if url.endswith("/api/tags"):
                 return {"models": []}
             if url.endswith("/api/chat") and body.get("model") == "laya":
@@ -297,7 +299,8 @@ def make_agent(script, confirm=lambda q: True, cfg_extra=None, decision_content=
             self.n += 1
             return {"message": msg, "done": True, "done_reason": "stop"}
 
-    client = OllamaClient("http://x", request=Seq())
+    seq = Seq()
+    client = OllamaClient("http://x", request=seq)
     registry = full_registry()
 
     class Mem:
@@ -316,6 +319,7 @@ def make_agent(script, confirm=lambda q: True, cfg_extra=None, decision_content=
     statuses = []
     agent = Agent(cfg, client, registry, Mem(), TTS(), VisionStub(), confirm,
                   speak_cb=spoken.append, status_cb=statuses.append)
+    agent.request_log = seq  # body log for think/keep_alive contract tests
     # headless CI has no xdotool//sys battery: fake the runner like real tests do
     agent.ctx.run = lambda cmd, stdin_text="": (0, "Volume: 50%", "")
     return agent, spoken, statuses
@@ -444,6 +448,52 @@ class TestAgentFastPath:
                       M(), T(), V(), lambda q: True, speak_cb=lambda t: None)
         res = agent.handle("hello")
         assert res["spoken"] == "ok"  # no status_cb passed: still works
+
+    # -- HARD RULE: the 4B brain NEVER thinks (live failure 2026-12-24:
+    #    think-mode on CPU = 30-40s stall; think_for_actions config is
+    #    DEPRECATED and ignored). Pinned by wire-level body assertions. --
+
+    def test_brain_never_thinks_even_if_config_asks(self):
+        agent, spoken, _s = make_agent(
+            [{"role": "assistant", "content": "the answer"}],
+            cfg_extra={"fast_path": False, "think_for_actions": True},  # user begs: still no
+        )
+        agent.handle("what is the meaning of life")
+        brain_calls = [b for b in agent.request_log.bodies
+                       if b.get("model") == "qwen3:4b"]
+        assert brain_calls, "no brain call recorded"
+        for b in brain_calls:
+            assert b.get("think") is False, b
+            assert b.get("keep_alive") == "5m", b  # RAM freed 25min sooner
+
+    def test_brain_think_false_on_every_tool_round(self):
+        # a tool-calling turn must also be think=False on EVERY round
+        agent, spoken, _s = make_agent(
+            [{"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "volume_get", "arguments": {}}}]},
+             {"role": "assistant", "content": "It is 50 percent."}],
+            cfg_extra={"fast_path": False},
+        )
+        agent.handle("tell me the volume")
+        brain_calls = [b for b in agent.request_log.bodies
+                       if b.get("model") == "qwen3:4b"]
+        assert len(brain_calls) >= 2
+        for b in brain_calls:
+            assert b.get("think") is False, b
+
+    def test_decision_router_never_thinks(self):
+        # Layer 1 contract pinned too: the 0.8B decision model runs think=False
+        agent, spoken, _s = make_agent(
+            [{"role": "assistant", "content": "unused"}],
+            cfg_extra={"decision_model": "laya"},
+            decision_content='{"confidence": 0.95, "tool": "volume_get", "args": {}, "needs": []}',
+        )
+        agent.handle("how loud is it?")
+        router_calls = [b for b in agent.request_log.bodies
+                        if b.get("model") == "laya"]
+        assert router_calls, "no router call recorded"
+        for b in router_calls:
+            assert b.get("think") is False, b
 
 
 class TestDecisionRouterSmallModelQuirks:

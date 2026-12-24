@@ -184,14 +184,19 @@ Drag Dexter around with the mouse — he does his drag-flail animation.
   "decision_model": "qwen3.5:0.8b",
   "decision_threshold": 0.75,
   "tts_voice": "en_US-lessac-medium",
-  "think_for_actions": true,
-  "confirm_destructive": true
+  "confirm_destructive": true,
+  "brain_keep_alive": "5m"
 }
 ```
 
 Full fast-layer knobs: `fast_path` (grammar+router, default on),
 `decision_model` ("" = tier disabled), `decision_threshold` (0.75),
-`max_tool_rounds` (8), `max_history_turns` (12).
+`max_tool_rounds` (8), `max_history_turns` (12), `brain_keep_alive`
+(how long Ollama keeps the 4B brain in RAM after the last call — `5m`
+default; drop to `1m` on RAM-tight laptops).
+
+Note: `think_for_actions` is deprecated and ignored — the brain always
+runs with thinking disabled (`think: false`) for fast CPU replies.
 
 `OLLAMA_HOST` env var overrides the Ollama URL;
 `DEXIWA_HOME` moves all data elsewhere.
