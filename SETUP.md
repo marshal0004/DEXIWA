@@ -69,20 +69,52 @@ pip install faster-whisper piper-tts sounddevice pytest
 ## 4. Models
 
 ```bash
-ollama pull qwen3.5:4b     # brain (~2.5GB)
-ollama pull moondream       # eyes (~1.7GB)
+ollama pull qwen3.5:4b      # brain (~3.3GB)
+ollama pull moondream        # eyes (~1.7GB)
+ollama pull qwen3.5:0.8b     # decision router (~1.2GB) — the fast layer
 ```
 
-**Optional fast layer (v0.2):** pull a small decision model (Laya/Kev
-class, 0.4–0.8B) and set `"decision_model": "<tag>"` in
-`~/.local/share/dexiwa/config.json`. Common commands ("scroll down",
-"open firefox", "volume 30", …) then run instantly with no model at all
-(grammar tier), and short unambiguous requests skip the 4B brain. Without
-a decision model, DEXIWA uses the instant grammar + big brain only —
-everything still works, just slower for non-grammar requests.
+**Fast layer (v0.2).** Every request now goes through three tiers:
+
+```
+1. instant grammar   (~1ms, ZERO model calls — "scroll down", "open firefox",
+                      "next tab", "volume 30", …)
+2. decision model    (qwen3.5:0.8b — same family as your brain)
+      ├─ confidence ≥ threshold (0.75) → act directly, instantly
+      └─ confidence low          → escalate to the 4B brain loop
+3. big brain loop    (qwen3.5:4b, full tool reasoning — unchanged v0.1 path)
+```
+
+To enable the decision tier, edit `~/.local/share/dexiwa/config.json`:
+
+```json
+{
+  "brain_model": "qwen3.5:4b",
+  "vision_model": "moondream",
+  "decision_model": "qwen3.5:0.8b",
+  "decision_threshold": 0.75
+}
+```
+
+Why `qwen3.5:0.8b`: it is the exact 0.8B you asked for, it matches the
+brain's family (same prompt conventions, same tokenizer habits), and at
+1.2GB it leaves room for the 2-slot rule (only two models resident at
+once — the slot manager unloads the third automatically). Alternatives
+verified in the A/B benchmark (`harness/ab_decision_models.py`):
+`qwen3:0.6b` (523MB, 7/10 routing accuracy with the few-shot prompt) and
+`qwen3:1.7b` (1.4GB — *more* conservative, not better; bigger ≠ better
+router). If the 0.8B mis-routes on your machine, lower
+`decision_threshold` to make it act more, or raise it to make it
+escalate more — then check `~/.local/share/dexiwa/latency.jsonl` to see
+which tier each request actually took.
+
+Without a decision model (`"decision_model": ""`), DEXIWA uses the
+instant grammar + big brain only — everything still works, just slower
+for non-grammar requests.
 
 First reply after boot takes longer (model loads into VRAM). With 4GB VRAM
-the brain and eyes time-share the GPU — DEXIWA swaps them automatically.
+the brain and eyes time-share the GPU — DEXIWA swaps them automatically
+(`field_vision_swap: true`).
 
 ## 5. Piper voice
 
@@ -104,7 +136,7 @@ Expect all `[ok]` and `[info] session backend: x11` (or `wayland`).
 Then run the test suite (headless-safe):
 
 ```bash
-python -m pytest tests/ -q     # 93 tests
+python -m pytest tests/ -q     # 152 tests
 ```
 
 ## 7. Run
@@ -136,6 +168,10 @@ Drag Dexter around with the mouse — he does his drag-flail animation.
 | No voice output | `pip install piper-tts` and §5; aplay/paplay/ffplay needed to play |
 | First answer is slow | normal: model load into VRAM after idle |
 | `qwen3.5:4b` not found | `ollama pull qwen3.5:4b` (exact tag matters) |
+| `qwen3.5:0.8b` not found | `ollama pull qwen3.5:0.8b` — it exists in the Ollama library (1.2GB); check for typos, older Ollama versions may need an update: `sudo pacman -Syu ollama` |
+| Decision model mis-routes (does the wrong tool) | raise `decision_threshold` (e.g. 0.85) so it escalates more; capture the request + `~/.local/share/dexiwa/latency.jsonl` line |
+| Everything escalates, nothing is instant | check the tier in `latency.jsonl`; grammar tier needs exact phrases ("scroll down"), decision tier needs `decision_model` set and Ollama running |
+| GPU out of memory loading a third model | the slot manager should prevent this — if you see it, file it with `ollama ps` output (which models are resident) |
 
 ## 9. Config
 
@@ -145,11 +181,17 @@ Drag Dexter around with the mouse — he does his drag-flail animation.
 {
   "brain_model": "qwen3.5:4b",
   "vision_model": "moondream",
+  "decision_model": "qwen3.5:0.8b",
+  "decision_threshold": 0.75,
   "tts_voice": "en_US-lessac-medium",
   "think_for_actions": true,
   "confirm_destructive": true
 }
 ```
+
+Full fast-layer knobs: `fast_path` (grammar+router, default on),
+`decision_model` ("" = tier disabled), `decision_threshold` (0.75),
+`max_tool_rounds` (8), `max_history_turns` (12).
 
 `OLLAMA_HOST` env var overrides the Ollama URL;
 `DEXIWA_HOME` moves all data elsewhere.
