@@ -348,3 +348,104 @@ class TestAgentFastPath:
         )
         res = agent.handle("close that window")
         assert res["route"] == "llm"  # dangerous tool never fast-pathed
+
+
+class TestDecisionRouterSmallModelQuirks:
+    """Small local models emit quirky JSON; every quirk must escalate safely."""
+
+    def _router(self, content, text="battery?"):
+        r = DecisionRouter(fake_client_with(content), "laya", full_registry())
+        return r.decide(text)
+
+    def test_args_as_json_string_parsed_and_acted(self):
+        d = self._router('{"confidence": 0.9, "tool": "volume_set", "args": "{\\"percent\\": 30}", "needs": []}')
+        assert d["route"] == "act" and d["args"] == {"percent": 30}
+
+    def test_args_as_broken_string_escalates(self):
+        d = self._router('{"confidence": 0.9, "tool": "volume_set", "args": "not json{", "needs": []}')
+        assert d["route"] == "escalate" and d["reason"] == "unparseable_args"
+
+    def test_args_wrong_type_escalates_not_silent_empty(self):
+        # percent as string must NOT silently act with empty args
+        d = self._router('{"confidence": 0.9, "tool": "volume_set", "args": {"percent": "thirty"}, "needs": []}')
+        assert d["route"] == "escalate" and "invalid_args" in d["reason"]
+
+    def test_missing_required_arg_escalates(self):
+        d = self._router('{"confidence": 0.9, "tool": "volume_set", "args": {}, "needs": []}')
+        assert d["route"] == "escalate" and "invalid_args" in d["reason"]
+
+    def test_args_null_still_valid_for_no_arg_tools(self):
+        d = self._router('{"confidence": 0.9, "tool": "battery_status", "args": null, "needs": []}')
+        assert d["route"] == "act" and d["args"] == {}
+
+
+class TestVisionAlwaysLoops:
+    """Architecture rule: needs=vision NEVER single-shots; it escalates to
+    the brain loop so the VLM+LLM cycle (Jiwa/Freefall style) runs."""
+
+    def test_needs_vision_forces_escalation_even_high_confidence(self):
+        c = fake_client_with('{"confidence": 0.99, "tool": "look_at_screen", "args": {"question": "what is this"}, "needs": ["vision"]}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("what is on my screen")
+        assert d["route"] == "escalate"
+        assert d["reason"] == "needs_vision_llm_loop"
+        assert d["needs"] == ["vision"]
+
+    def test_needs_vision_llm_both_escalate(self):
+        c = fake_client_with('{"confidence": 0.9, "tool": null, "args": null, "needs": ["vision", "llm"]}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("look at my screen and open firefox")
+        assert d["route"] == "escalate" and "vision" in d["needs"]
+
+    def test_no_vision_need_still_acts(self):
+        c = fake_client_with('{"confidence": 0.9, "tool": "battery_status", "args": {}, "needs": []}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("battery?")
+        assert d["route"] == "act"
+
+
+class TestCreationVeto:
+    """Deterministic content-creation veto: big-brain only, no prompt hope."""
+
+    def test_poem_escalates_without_model_call(self):
+        calls = []
+
+        class F:
+            def __call__(self, url, body):
+                calls.append(body)
+                return {"message": {"content": "{}"}, "done": True}
+
+        d = DecisionRouter(OllamaClient("http://x", request=F()), "laya",
+                           full_registry()).decide("write me a poem about cats")
+        assert d["route"] == "escalate"
+        assert d["reason"] == "content_creation_llm_only"
+        assert calls == []  # veto happens BEFORE any model call
+
+    def test_story_translate_summary_all_vetoed(self):
+        r = DecisionRouter(fake_client_with('{"confidence": 1.0, "tool": "type_text", "args": {"text": "x"}, "needs": []}'),
+                           "laya", full_registry())
+        for t in ("tell me a story about dogs",
+                  "translate this to French",
+                  "summarize this article for me",
+                  "write me a haiku"):
+            assert r.decide(t)["reason"] == "content_creation_llm_only", t
+
+    def test_normal_command_not_vetoed(self):
+        c = fake_client_with('{"confidence": 0.9, "tool": "volume_get", "args": {}, "needs": []}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("what is the volume")
+        assert d["route"] == "act"
+
+
+class TestVisionToolOptionalQuestion:
+    def test_look_at_screen_without_question_uses_default(self):
+        from dexiwa.tools.vision_tool import register_vision_tool
+        got = {}
+
+        class FakeAgent:
+            def look_at_screen(self, q):
+                got["q"] = q
+                return {"ok": True, "description": "screen"}
+
+        reg = full_registry()
+        register_vision_tool(reg, FakeAgent())
+        res = reg.dispatch(
+            ToolContext(run=lambda c: (0, "", ""), confirm=lambda q: True, backend="headless"),
+            "look_at_screen", {})
+        assert res["ok"] is True and got["q"]  # default question applied

@@ -31,6 +31,21 @@ from .tools.registry import Registry
 # Tools the fast path may never execute directly (destructive-class).
 _ACT_DENYLIST = {"run_command", "write_file", "close_window"}
 
+# Content-creation requests ALWAYS belong to the big brain, no matter how
+# confident the small model is (live-verified failure mode: a thinking-off
+# router routed "write me a poem" to type_text). Deterministic code veto,
+# not a prompt hope.
+_CONTENT_CREATION = [
+    r"\bpoem\b", r"\bpoetry\b", r"\bstory\b", r"\bessay\b", r"\bjoke\b",
+    r"\bsong\b", r"\bsummary\b", r"\bsummariz", r"\bwrite me\b",
+    r"\bcompose\b", r"\bparaphrase\b", r"\btranslate\b",
+]
+_CREATION_RX = [re.compile(p, re.IGNORECASE) for p in _CONTENT_CREATION]
+
+
+def _creation_veto(text: str) -> bool:
+    return any(rx.search(text) for rx in _CREATION_RX)
+
 _PROMPT = (
     "You are the fast decision module of a desktop cat assistant. "
     "Given the user request, reply with ONLY a JSON object: "
@@ -97,6 +112,11 @@ class DecisionRouter:
         if len(t.split()) > self.max_words:
             return {"route": "escalate", "confidence": 0.0,
                     "reason": "too_long_for_fast_path"}
+        if _creation_veto(t):
+            # deterministic: content creation is big-brain work, always
+            return {"route": "escalate", "confidence": 0.0,
+                    "reason": "content_creation_llm_only",
+                    "needs": ["llm"]}
         try:
             msg = self.client.chat(
                 self.model,
@@ -113,6 +133,13 @@ class DecisionRouter:
                     "reason": "unparseable_decision"}
         needs = d.get("needs") or []
         needs = [n for n in needs if n in ("llm", "vision")]
+        # Architecture rule: vision tasks belong to the VLM+LLM loop (the
+        # brain reasons over screenshot->VLM descriptions, possibly across
+        # several rounds, Jiwa/Freefall style). The decision model may NEVER
+        # single-shot a vision tool: seeing is multi-round reasoning.
+        if "vision" in needs:
+            return {"route": "escalate", "confidence": d["confidence"],
+                    "reason": "needs_vision_llm_loop", "needs": needs}
         tool = d.get("tool")
         args = d.get("args")
         if d["confidence"] < self.threshold or tool is None:
@@ -126,7 +153,22 @@ class DecisionRouter:
             return {"route": "escalate", "confidence": d["confidence"],
                     "reason": f"tool_not_allowed: {tool}", "needs": needs}
         if not isinstance(args, dict):
-            args = {}
+            # small models often emit args as a JSON string; parse once,
+            # and if that fails treat as unparseable (escalate, never guess)
+            if isinstance(args, str) and args.strip():
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    return {"route": "escalate", "confidence": d["confidence"],
+                            "reason": "unparseable_args", "needs": needs}
+            if not isinstance(args, dict):
+                args = {}
+        # schema-validate BEFORE acting: a wrong-typed arg must escalate,
+        # not fail inside dispatch after the fast lane claimed a win
+        ok, why = _validate_args(self.registry, tool, args)
+        if not ok:
+            return {"route": "escalate", "confidence": d["confidence"],
+                    "reason": f"invalid_args: {why}", "needs": needs}
         return {"route": "act", "confidence": d["confidence"],
                 "tool": tool, "args": args, "needs": needs,
                 "reason": "high_confidence"}
@@ -140,3 +182,16 @@ class DecisionRouter:
             }
         except Exception:
             return set()
+
+
+def _validate_args(registry: Registry, tool_name: str, args: dict) -> tuple[bool, str]:
+    """Schema-check fast-path args before acting; returns (ok, why)."""
+    from .tools.validator import validate
+
+    tool = registry.tools.get(tool_name)
+    if tool is None:
+        return False, f"unknown_tool: {tool_name}"
+    try:
+        return validate(args, tool.schema)
+    except Exception as e:
+        return False, f"validator_error: {e}"

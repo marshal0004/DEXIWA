@@ -58,11 +58,22 @@ def _extract_content(raw: str) -> str:
 
 
 class ZaiClient:
-    """OllamaClient-shaped adapter backed by z-ai chat (brain) / vision (eyes)."""
+    """OllamaClient-shaped adapter backed by z-ai chat (brain) / vision (eyes).
 
-    def __init__(self, tool_protocol: bool = True):
+    Honest stand-in (probed 2026-12-24): the internal API ignores the
+    `model` field and always serves glm-4-plus, so a true small-vs-large
+    split is impossible here. Lanes are emulated instead:
+    - decision lane (model name starting with "zai-fast"): thinking OFF,
+      terse routing prompt -> fast single-shot answers, like a 0.4B model.
+    - brain lane (anything else): thinking ON -> slower, deeper reasoning.
+    Rate limit (~2 requests/60s window) is handled with pacing + retry.
+    """
+
+    def __init__(self, tool_protocol: bool = True, pace_s: float = 35.0):
         self.tool_protocol = tool_protocol
         self.calls: list[dict] = []  # audit log of every chat() invocation
+        self.pace_s = pace_s
+        self._last_call_ts = 0.0
 
     # -- OllamaClient surface used by Agent / VisionLoop / main.py --
     def is_alive(self) -> bool:
@@ -77,6 +88,13 @@ class ZaiClient:
     def loaded_models(self) -> list[str]:
         return []
 
+    def _pace(self):
+        """Keep us under the ~2 req/60s API window; blocking but honest."""
+        wait = self.pace_s - (time.time() - self._last_call_ts)
+        if wait > 0 and self._last_call_ts:
+            time.sleep(wait)
+        self._last_call_ts = time.time()
+
     def chat(
         self,
         model: str,
@@ -89,9 +107,10 @@ class ZaiClient:
         self.calls.append(
             {"model": model, "n_msgs": len(messages), "images": bool(images)}
         )
+        self._pace()
         if images:
             return self._vision_chat(images[0], messages)
-        return self._brain_chat(messages, tools)
+        return self._brain_chat(messages, tools, lane=str(model))
 
     # -- EYES: screenshot -> z-ai vision --
     def _vision_chat(self, b64_png: str, messages: list[dict]) -> dict:
@@ -121,7 +140,8 @@ class ZaiClient:
         return {"role": "assistant", "content": content}
 
     # -- BRAIN: messages + tools -> z-ai chat with JSON tool protocol --
-    def _brain_chat(self, messages: list[dict], tools: list[dict] | None) -> dict:
+    def _brain_chat(self, messages: list[dict], tools: list[dict] | None,
+                    lane: str = "zai-brain") -> dict:
         system = ""
         transcript = []
         for m in messages:
@@ -152,9 +172,14 @@ class ZaiClient:
         prompt = "\n".join(transcript) if transcript else "(empty)"
         # verified: z-ai chat -o writes {choices:[{message:{content}}]} to the file;
         # stdout only carries progress lines -> ALWAYS read the -o file.
+        # lane emulation: decision lane runs thinking OFF (fast single-shot,
+        # like a small router model); brain lane runs thinking ON (deep).
         with tempfile.TemporaryDirectory() as td:
             out_json = os.path.join(td, "chat.json")
-            _run_zai(["chat", "-p", prompt, "-s", system, "-o", out_json])
+            args = ["chat", "-p", prompt, "-s", system, "-o", out_json]
+            if not lane.startswith("zai-fast"):
+                args.append("-t")  # thinking ON for the big-brain lane
+            _run_zai(args)
             d = json.load(open(out_json))
             content = str(d["choices"][0]["message"]["content"])
 

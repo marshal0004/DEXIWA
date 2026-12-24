@@ -116,8 +116,6 @@ def scenario_c_vision():
     check("dex" in desc, "VLM read the t-shirt text 'dex'")
 
     # self-checking oracle: ask the VLM to verify its own description
-    with open("/home/z/my-project/scripts/frames/dex-waiting.png", "rb") as f:
-        pass  # file already read; keep path for z-ai
     raw = _run_zai([
         "vision",
         "-p", "Short answer YES or NO only: does this image show a white cat "

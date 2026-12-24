@@ -103,8 +103,14 @@ and friends even if the model tries.
 
 ```bash
 pip install pytest
-python -m pytest tests/ -q    # 92 tests, all headless-safe
+python -m pytest tests/ -q    # 139 tests, all headless-safe
+python3 scripts/mutation_gate.py   # mutation gate: 5/5 must be caught
 ```
+
+Live verification against a real cloud model (z.ai stand-in for Ollama):
+see `harness/EVIDENCE.md` for the full routing-chain proof and the honest
+model-substitution disclosure. Something broken locally? `TROUBLESHOOTING.md`
+maps every symptom to a fix and tells me exactly what evidence to send.
 
 ## Asset provenance
 
