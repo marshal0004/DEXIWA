@@ -69,6 +69,8 @@ _PROMPT = (
     '"args": {{"app": "firefox"}}, "needs": []}}\n'
     'Request "set volume to 30" -> {{"confidence": 0.95, "tool": "volume_set", '
     '"args": {{"percent": 30}}, "needs": []}}\n'
+    'Request "what is my battery" -> {{"confidence": 0.95, "tool": "battery_status", '
+    '"args": {{}}, "needs": []}}\n'
     'Request "what is the meaning of life" -> {{"confidence": 0.1, "tool": null, '
     '"args": null, "needs": ["llm"]}}\n'
     'Request "what does my screen show" -> {{"confidence": 0.2, "tool": null, '

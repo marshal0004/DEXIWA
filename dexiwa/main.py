@@ -37,7 +37,7 @@ def detect_backend() -> str:
     return "headless"
 
 
-def build_agent(cfg, speak_cb=None, confirm=None):
+def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     """Assemble the full agent. Pure wiring; safe to call headless."""
     client = OllamaClient(cfg.ollama_url)
     from .tools.registry import Registry
@@ -49,7 +49,8 @@ def build_agent(cfg, speak_cb=None, confirm=None):
     tts = None  # piper invoked by the caller-provided speak pipeline
     vision = VisionLoop(client, cfg.brain_model, cfg.vision_model)
     confirm = confirm or (lambda question: input(f"\n[confirm] {question} [y/N] ").strip().lower() == "y")
-    agent = Agent(cfg, client, registry, memory, tts, vision, confirm, speak_cb=speak_cb)
+    agent = Agent(cfg, client, registry, memory, tts, vision, confirm,
+                  speak_cb=speak_cb, status_cb=status_cb)
     agent.set_backend(detect_backend())
     register_vision_tool(registry, agent)
     return agent
@@ -160,7 +161,10 @@ def main(argv=None) -> int:
     headless = "--headless" in argv or not has_display()
     speak = speak_pipeline(cfg)
 
-    agent = build_agent(cfg, speak_cb=speak)
+    def status(msg: str):
+        print(f"\r{msg}", flush=True)
+
+    agent = build_agent(cfg, speak_cb=speak, status_cb=status)
 
     if headless:
         return run_terminal(agent)

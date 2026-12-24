@@ -84,8 +84,15 @@ _RULES: list[tuple[re.Pattern, str, object]] = [
      lambda m: _combo_args(m.group("combo"))),
     (re.compile(r"^type (?P<text>.{1,200})$"), "type_text", lambda m: {"text": m.group("text")}),
     (re.compile(r"^(?:set )?volume(?: to)? (?P<v>\d{1,3})$"), "volume_set", _volume_args),
-    (re.compile(r"^(?:what(?:'s| is)? the )?volume\??$"), "volume_get", lambda m: {}),
-    (re.compile(r"^(?:check )?battery(?: status)?\??$"), "battery_status", lambda m: {}),
+    (re.compile(r"^(?:what(?:'s| is)? (?:my |the )?|how's (?:my |the )?)?volume\??$"), "volume_get", lambda m: {}),
+    # battery phrasing family: bare/check/what's/what is/how much variants.
+    # Live failure (2026-12-24): "what is my battery" matched nothing and fell
+    # to the 4B brain -> think-mode -> 30-40s stall + both models resident.
+    (re.compile(
+        r"^(?:check |what(?:'s| is)? (?:my |the )?|how(?:'s| is)? (?:my |the )?)?"
+        r"battery(?: status| level| percent(?:age)?| life)?\??$"
+    ), "battery_status", lambda m: {}),
+    (re.compile(r"^how much battery (?:do i have|is left|is remaining|remaining)\??$"), "battery_status", lambda m: {}),
     (re.compile(r"^(?:read |what(?:'s| is) (?:on )?the )?clipboard\??$"), "clipboard_read", lambda m: {}),
     (re.compile(r"^list (?:open )?windows$"), "list_windows", lambda m: {}),
     (re.compile(r"^(?:take a )?screenshot$"), "screenshot", lambda m: {}),

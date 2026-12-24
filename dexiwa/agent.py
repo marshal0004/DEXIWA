@@ -46,6 +46,7 @@ class Agent:
         vision: VisionLoop,
         confirm,
         speak_cb=None,
+        status_cb=None,
     ):
         self.cfg = cfg
         self.client = client
@@ -55,6 +56,10 @@ class Agent:
         self.vision = vision
         self.confirm = confirm
         self.speak_cb = speak_cb or self._default_speak
+        # progress hook: called with a short human-readable status line at
+        # lane transitions (e.g. "[brain] thinking with qwen3:4b ...").
+        # Pure UI feedback; never affects routing or the reply.
+        self.status_cb = status_cb or (lambda msg: None)
         self.history: list[dict] = []
         # Fast layer (M1-M4): grammar -> decision router -> 2-slot manager.
         # All injectable/stubbable; disabled when cfg.fast_path is False or
@@ -125,6 +130,7 @@ class Agent:
                         "route": "instant"}
             # -- Layer 1: decision model, escalate on doubt --
             if self.router is not None and self.router.enabled:
+                self.status_cb(f"[fast] asking {self.router.model} ...")
                 d = self.router.decide(text)
                 clocks["routed"] = _now()
                 needs = set(d.get("needs") or [])
@@ -144,6 +150,10 @@ class Agent:
             else:
                 clocks["routed"] = clocks["wake"]
             # -- Layer 2: the big brain (existing tool loop) --
+            # Make the slow lane visible the moment it starts: a silent 30-40s
+            # wait on a CPU-only box is indistinguishable from a hang (and got
+            # Ctrl+C'd exactly that way on 2026-12-24).
+            self.status_cb(f"[brain] thinking with {self.cfg.brain_model} ...")
             self._add_user(text)
             for _round in range(self.cfg.max_tool_rounds):
                 reply = self._chat(think=self.cfg.think_for_actions)

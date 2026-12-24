@@ -4,8 +4,6 @@ line of the module docstring specs."""
 
 import json
 
-import pytest
-
 from dexiwa.agent import Agent
 from dexiwa.config import get_config
 from dexiwa.decision import DecisionRouter, _parse_decision
@@ -48,6 +46,46 @@ class TestGrammar:
 
     def test_volume_get(self):
         assert match("what's the volume?")["tool"] == "volume_get"
+
+    # -- battery phrase family (live failure 2026-12-24: "what is my battery"
+    #    matched nothing -> fell to the 4B brain -> 30-40s think-mode stall) --
+    def test_battery_bare(self):
+        assert match("battery")["tool"] == "battery_status"
+        assert match("battery?")["tool"] == "battery_status"
+
+    def test_battery_check(self):
+        assert match("check battery")["tool"] == "battery_status"
+
+    def test_battery_what_variants(self):
+        # THE live phrase from the failure report, plus its siblings
+        assert match("what is my battery")["tool"] == "battery_status"
+        assert match("what's my battery")["tool"] == "battery_status"
+        assert match("what is the battery")["tool"] == "battery_status"
+
+    def test_battery_how_variants(self):
+        assert match("how is my battery")["tool"] == "battery_status"
+        assert match("how's my battery")["tool"] == "battery_status"
+
+    def test_battery_suffix_variants(self):
+        for t in ("battery status", "battery level", "battery percent",
+                  "battery percentage", "battery life"):
+            assert match(t)["tool"] == "battery_status", t
+
+    def test_battery_how_much_variants(self):
+        for t in ("how much battery do i have", "how much battery is left",
+                  "how much battery is remaining", "how much battery remaining"):
+            assert match(t)["tool"] == "battery_status", t
+
+    def test_battery_chatty_never_matches(self):
+        # questions ABOUT the battery that need reasoning stay off the fast lane
+        for t in ("my battery is draining fast why",
+                  "why is my battery dying so quickly",
+                  "write me a poem about battery"):
+            assert match(t) is None, t
+
+    def test_volume_get_my_variant(self):
+        assert match("what's my volume?")["tool"] == "volume_get"
+        assert match("what is my volume")["tool"] == "volume_get"
 
     def test_case_and_whitespace_normalized(self):
         assert match("  OPEN   Firefox ")["tool"] == "open_app"
@@ -275,23 +313,24 @@ def make_agent(script, confirm=lambda q: True, cfg_extra=None, decision_content=
             return {"ok": True, "description": "a screen"}
 
     spoken = []
+    statuses = []
     agent = Agent(cfg, client, registry, Mem(), TTS(), VisionStub(), confirm,
-                  speak_cb=spoken.append)
+                  speak_cb=spoken.append, status_cb=statuses.append)
     # headless CI has no xdotool//sys battery: fake the runner like real tests do
     agent.ctx.run = lambda cmd, stdin_text="": (0, "Volume: 50%", "")
-    return agent, spoken
+    return agent, spoken, statuses
 
 
 class TestAgentFastPath:
     def test_instant_route_skips_models(self):
-        agent, spoken = make_agent([{"role": "assistant", "content": "should not be used"}])
+        agent, spoken, _statuses = make_agent([{"role": "assistant", "content": "should not be used"}])
         res = agent.handle("scroll down")
         assert res["route"] == "instant"
         assert res["actions"] == ["scroll"]
         assert spoken == ["Scrolled, meow!"]
 
     def test_decision_route_acts_with_small_model(self):
-        agent, spoken = make_agent(
+        agent, spoken, _statuses = make_agent(
             [{"role": "assistant", "content": "unused"}],
             cfg_extra={"decision_model": "laya"},
             decision_content='{"confidence": 0.95, "tool": "volume_get", "args": {}, "needs": []}',
@@ -302,7 +341,7 @@ class TestAgentFastPath:
         assert "50" in res["spoken"]  # fake runner returns "Volume: 50%"
 
     def test_decision_escalation_falls_through_to_llm(self):
-        agent, spoken = make_agent(
+        agent, spoken, _statuses = make_agent(
             [{"role": "assistant", "content": "the answer from the big brain"}],
             cfg_extra={"decision_model": "laya"},
             decision_content='{"confidence": 0.3, "tool": null, "args": null, "needs": ["llm"]}',
@@ -312,7 +351,7 @@ class TestAgentFastPath:
         assert res["spoken"] == "the answer from the big brain"
 
     def test_fast_path_disabled_preserves_v01_behavior(self):
-        agent, spoken = make_agent(
+        agent, spoken, _statuses = make_agent(
             [{"role": "assistant", "content": "big brain reply"}],
             cfg_extra={"fast_path": False},
         )
@@ -321,7 +360,7 @@ class TestAgentFastPath:
         assert res["spoken"] == "big brain reply"
 
     def test_latency_logged_per_request(self, tmp_path, monkeypatch):
-        agent, _ = make_agent([{"role": "assistant", "content": "hi"}],
+        agent, _, _statuses = make_agent([{"role": "assistant", "content": "hi"}],
                               cfg_extra={"fast_path": False})
         agent.latency = LatencyLog(str(tmp_path / "l.jsonl"))
         agent.handle("hello there")
@@ -333,7 +372,7 @@ class TestAgentFastPath:
     def test_instant_still_hits_guardrail(self):
         # "type rm -rf /" matches the type rule; args are serialized and
         # the guardrail must block it even on the instant lane.
-        agent, spoken = make_agent([{"role": "assistant", "content": "unused"}])
+        agent, spoken, _statuses = make_agent([{"role": "assistant", "content": "unused"}])
         res = agent.handle("type rm -rf /")
         assert res["route"] == "instant"
         assert "failed" in res["spoken"]  # guardrail blocked, honest failure reply
@@ -341,13 +380,70 @@ class TestAgentFastPath:
     def test_decision_route_still_respects_confirm(self):
         # clipboard_write is safe-class but goes through dispatch; deny via
         # dangerous tool in denylist (close_window) - must escalate instead
-        agent, spoken = make_agent(
+        agent, spoken, _statuses = make_agent(
             [{"role": "assistant", "content": "big brain handled it"}],
             cfg_extra={"decision_model": "laya"},
             decision_content='{"confidence": 0.99, "tool": "close_window", "args": {"title": "x"}, "needs": []}',
         )
         res = agent.handle("close that window")
         assert res["route"] == "llm"  # dangerous tool never fast-pathed
+
+    # -- status_cb contract: lane transitions are visible, never silent --
+    # Live failure (2026-12-24): a 30-40s silent big-brain wait on CPU was
+    # indistinguishable from a hang and got Ctrl+C'd. The status hook is the
+    # fix; these tests pin it.
+
+    def test_llm_lane_announces_brain_model(self):
+        agent, spoken, statuses = make_agent(
+            [{"role": "assistant", "content": "the answer"}],
+            cfg_extra={"fast_path": False},
+        )
+        agent.handle("tell me about cats")
+        assert any("[brain]" in s and "qwen3:4b" in s for s in statuses), statuses
+
+    def test_decision_lane_announces_router_model(self):
+        agent, spoken, statuses = make_agent(
+            [{"role": "assistant", "content": "unused"}],
+            cfg_extra={"decision_model": "laya"},
+            decision_content='{"confidence": 0.95, "tool": "volume_get", "args": {}, "needs": []}',
+        )
+        agent.handle("how loud is it right now?")
+        assert any("[fast]" in s and "laya" in s for s in statuses), statuses
+
+    def test_instant_lane_is_silent_zero_model_status(self):
+        # instant lane = zero model calls: no [brain]/[fast] status may fire
+        agent, spoken, statuses = make_agent(
+            [{"role": "assistant", "content": "should not be used"}])
+        agent.handle("scroll down")
+        assert not any("[brain]" in s or "[fast]" in s for s in statuses), statuses
+
+    def test_default_status_cb_is_noop_not_crash(self):
+        # Agent built without status_cb (all pre-existing call sites) must
+        # keep working: the default is a silent noop, never a crash.
+        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa2"})
+        cfg.max_tool_rounds = 3
+        cfg.fast_path = False
+
+        class R:
+            def __call__(self, u, b):
+                return {"message": {"role": "assistant", "content": "ok"}, "done": True}
+
+        class M:
+            def get(self, q):
+                return []
+
+        class T:
+            def speak(self, t):
+                return {"ok": True}
+
+        class V:
+            def look(self, b, q):
+                return {"ok": True}
+
+        agent = Agent(cfg, OllamaClient("http://x", request=R()), full_registry(),
+                      M(), T(), V(), lambda q: True, speak_cb=lambda t: None)
+        res = agent.handle("hello")
+        assert res["spoken"] == "ok"  # no status_cb passed: still works
 
 
 class TestDecisionRouterSmallModelQuirks:
@@ -356,6 +452,13 @@ class TestDecisionRouterSmallModelQuirks:
     def _router(self, content, text="battery?"):
         r = DecisionRouter(fake_client_with(content), "laya", full_registry())
         return r.decide(text)
+
+    def test_prompt_teaches_battery_example(self):
+        # Few-shot contract: the router prompt must contain a battery example
+        # (0.8B models copy patterns; without one, "what is my battery" style
+        # phrasings degrade to tool=null and escalate to the 4B brain).
+        from dexiwa.decision import _PROMPT
+        assert '"battery_status"' in _PROMPT and "what is my battery" in _PROMPT
 
     def test_args_as_json_string_parsed_and_acted(self):
         d = self._router('{"confidence": 0.9, "tool": "volume_set", "args": "{\\"percent\\": 30}", "needs": []}')

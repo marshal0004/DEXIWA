@@ -75,6 +75,39 @@ Look at the clocks in `latency.jsonl`:
   big — that defeats its purpose.
 - Vision (moondream) requests are inherently slow (~10-30s with the swap).
 
+## 4b. "What is my battery" froze the app / RAM jumped / no answer for 30-40s
+
+Live failure signature (2026-12-24, CPU-only laptop):
+
+1. RAM climbs to ~89% right after the question.
+2. No reply for 30-40 seconds; the app looks hung; Ctrl+C shows a traceback
+   ending in `urllib ... readline` (that is just the interrupt surfacing
+   through the blocking HTTP read — nothing crashed).
+
+Root cause chain, all three at once:
+
+- The instant grammar missed the phrasing ("what is my battery" was not in
+  the rule table), so the request left the zero-model lane.
+- The 0.8B decision router (1.3 GB) loaded, was unsure, and escalated.
+- The 4B brain (2.5 GB) loaded next **with `think_for_actions: true`** and
+  `keep_alive: "30m"`, so BOTH models sat in RAM while the brain produced a
+  long thinking block before answering. On CPU that is easily 30-40s of
+  silent generation. The 600s HTTP timeout means it was never hung — just
+  quiet.
+
+Fixes already in the code (this failure is what they came from):
+
+- The grammar now covers the battery/volume phrase families
+  (`what is my battery`, `how much battery is left`, `battery level`, ...),
+  so these never reach a model at all.
+- Lane transitions now print a status line the moment they happen:
+  `[fast] asking qwen3.5:0.8b ...` / `[brain] thinking with qwen3:4b ...`.
+  If you ever see `[brain]` on a battery-style question again, the phrasing
+  fell through the grammar — report it as a bug.
+- If the big brain feels too slow generally, set `"think_for_actions":
+  false` in `~/.local/share/dexiwa/config.json` (it trades some planning
+  quality for a much faster reply on CPU).
+
 ## 5. Fast lane action failed ("That failed, meow.")
 
 The action ran through the real tool stack and the tool honestly failed:

@@ -445,6 +445,10 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
         agent.speak_cb = speak
 
+        # status lines (lane transitions) bubble to the terminal; the cat's
+        # own "thinking" bubble state is already driven by the events queue.
+        agent.status_cb = lambda msg: print(f"\r{msg}", flush=True)
+
         busy = threading.Lock()
 
         def on_text(text):
