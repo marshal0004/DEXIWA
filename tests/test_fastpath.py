@@ -449,3 +449,15 @@ class TestVisionToolOptionalQuestion:
             ToolContext(run=lambda c: (0, "", ""), confirm=lambda q: True, backend="headless"),
             "look_at_screen", {})
         assert res["ok"] is True and got["q"]  # default question applied
+
+
+class TestVisionToolDenylist:
+    """Live-found (qwen3:0.6b): the router may PICK a vision tool while
+    declaring needs=[] — the denylist must catch it deterministically."""
+
+    def test_look_at_screen_choice_escalates_even_without_needs(self):
+        c = fake_client_with('{"confidence": 0.95, "tool": "look_at_screen", "args": {"question": "what"}, "needs": []}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("what is on my screen")
+        assert d["route"] == "escalate"
+        assert d["reason"] == "vision_tool_needs_llm_loop"
+        assert "vision" in d["needs"]

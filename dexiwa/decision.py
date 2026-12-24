@@ -31,6 +31,11 @@ from .tools.registry import Registry
 # Tools the fast path may never execute directly (destructive-class).
 _ACT_DENYLIST = {"run_command", "write_file", "close_window"}
 
+# Vision tools are NEVER single-shot-able on the decision lane, regardless
+# of what the model declares in `needs`: seeing requires the VLM+LLM loop
+# (live-verified: qwen3:0.6b picks look_at_screen without vision in needs).
+_VISION_TOOL_DENYLIST = {"look_at_screen", "read_screen", "vision_loop"}
+
 # Content-creation requests ALWAYS belong to the big brain, no matter how
 # confident the small model is (live-verified failure mode: a thinking-off
 # router routed "write me a poem" to type_text). Deterministic code veto,
@@ -57,7 +62,17 @@ _PROMPT = (
     'reasoning, set tool=null and include "llm" in needs. type_text means '
     "typing literal text into the focused window — never use it for composing "
     'content. If it needs to see the screen, include "vision" in needs. '
-    "When unsure, lower the confidence below the threshold; keep it honest.\n"
+    "A request that names an allowed tool's job clearly gets confidence 0.9+. "
+    "Only drop below 0.75 when the mapping is genuinely unclear.\n"
+    "Examples:\n"
+    'Request "open firefox" -> {{"confidence": 0.95, "tool": "open_app", '
+    '"args": {{"app": "firefox"}}, "needs": []}}\n'
+    'Request "set volume to 30" -> {{"confidence": 0.95, "tool": "volume_set", '
+    '"args": {{"percent": 30}}, "needs": []}}\n'
+    'Request "what is the meaning of life" -> {{"confidence": 0.1, "tool": null, '
+    '"args": null, "needs": ["llm"]}}\n'
+    'Request "what does my screen show" -> {{"confidence": 0.2, "tool": null, '
+    '"args": null, "needs": ["vision", "llm"]}}\n'
     "Allowed tools: {tools}\nRequest: {text}"
 )
 
@@ -149,6 +164,11 @@ class DecisionRouter:
         if tool in _ACT_DENYLIST:
             return {"route": "escalate", "confidence": d["confidence"],
                     "reason": f"tool_dangerous: {tool}", "needs": needs}
+        if tool in _VISION_TOOL_DENYLIST:
+            # deterministic: seeing is multi-round brain work
+            return {"route": "escalate", "confidence": d["confidence"],
+                    "reason": "vision_tool_needs_llm_loop",
+                    "needs": sorted(set(needs + ["vision"]))}
         if tool not in self._allowed_tools():
             return {"route": "escalate", "confidence": d["confidence"],
                     "reason": f"tool_not_allowed: {tool}", "needs": needs}
