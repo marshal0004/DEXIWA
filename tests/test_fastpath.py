@@ -1,0 +1,350 @@
+"""Tests for the fast layer: grammar (M1), decision router (M2), slots (M3),
+latency (M4), and Agent wiring (M5). Contract-first: every test encodes a
+line of the module docstring specs."""
+
+import json
+
+import pytest
+
+from dexiwa.agent import Agent
+from dexiwa.config import get_config
+from dexiwa.decision import DecisionRouter, _parse_decision
+from dexiwa.fastpath import FastGrammar, match, spoken_for
+from dexiwa.latency import LatencyLog
+from dexiwa.ollama_client import OllamaClient, OllamaError
+from dexiwa.slots import SlotManager
+from dexiwa.tools.desktop import register_desktop_tools
+from dexiwa.tools.registry import Registry, ToolContext
+from dexiwa.tools.system import register_system_tools
+
+
+# ---------- M1: instant grammar ----------
+
+class TestGrammar:
+    def test_scroll_down(self):
+        hit = match("scroll down")
+        assert hit == {"tool": "scroll", "args": {"dy": 5}, "spoken": "Scrolled, meow!"}
+
+    def test_scroll_up_twice(self):
+        assert match("scroll up 2")["args"] == {"dy": -10}
+
+    def test_open_firefox(self):
+        assert match("open firefox") == {
+            "tool": "open_app", "args": {"app": "firefox"},
+            "spoken": "Opening firefox, meow!",
+        }
+
+    def test_next_tab(self):
+        assert match("next tab")["args"] == {"combo": "ctrl+tab"}
+
+    def test_press_ctrl_t(self):
+        assert match("press ctrl+t")["args"] == {"combo": "ctrl+t"}
+
+    def test_volume_set(self):
+        assert match("volume 30")["args"] == {"percent": 30}
+
+    def test_volume_set_clamps_999(self):
+        assert match("volume 999")["args"] == {"percent": 100}
+
+    def test_volume_get(self):
+        assert match("what's the volume?")["tool"] == "volume_get"
+
+    def test_case_and_whitespace_normalized(self):
+        assert match("  OPEN   Firefox ")["tool"] == "open_app"
+
+    def test_multi_word_apps(self):
+        assert match("open visual studio code")["args"]["app"] == "visual studio code"
+
+    def test_chatty_request_no_match(self):
+        assert match("hey can you maybe open firefox and also find my keys?") is None
+
+    def test_empty_and_none(self):
+        assert match("") is None
+        assert match(None) is None
+
+    def test_untrusted_payload_refused(self):
+        # matched shape but garbage combo -> refuse, no skip to model
+        assert match("press +++") is None
+
+    def test_only_safe_tools_in_rules(self):
+        import dexiwa.fastpath as fp
+        dangerous = {"run_command", "write_file", "close_window"}
+        assert not dangerous & set(fp.SPOKEN)
+
+    def test_disabled_grammar_never_matches(self):
+        assert FastGrammar(enabled=False).match("scroll down") is None
+
+    def test_spoken_for_formats_fields(self):
+        r = spoken_for("battery_status", {"ok": True, "percent": 55, "status": "Charging"})
+        assert "55" in r and "Charging" in r
+
+    def test_spoken_for_failure(self):
+        assert "failed" in spoken_for("volume_get", {"ok": False, "error": "x"})
+
+    def test_spoken_for_unknown_tool(self):
+        assert spoken_for("mystery", {"ok": True}) == "Done, meow!"
+
+
+# ---------- M2: decision router ----------
+
+def fake_client_with(content):
+    """OllamaClient whose /api/chat always replies the given content."""
+    class F:
+        def __call__(self, url, body):
+            if url.endswith("/api/tags"):
+                return {"models": []}
+            return {"message": {"role": "assistant", "content": content}, "done": True}
+    return OllamaClient("http://x", request=F())
+
+
+def full_registry():
+    r = Registry()
+    register_desktop_tools(r)
+    register_system_tools(r)
+    return r
+
+
+class TestDecisionRouter:
+    def test_high_confidence_acts(self):
+        c = fake_client_with('{"confidence": 0.9, "tool": "battery_status", "args": {}, "needs": []}')
+        router = DecisionRouter(c, "laya", full_registry())
+        d = router.decide("battery?")
+        assert d["route"] == "act" and d["tool"] == "battery_status"
+
+    def test_below_threshold_escalates(self):
+        c = fake_client_with('{"confidence": 0.4, "tool": "battery_status", "args": {}, "needs": []}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("battery?")
+        assert d["route"] == "escalate" and d["reason"] == "below_threshold"
+
+    def test_unknown_tool_escalates(self):
+        c = fake_client_with('{"confidence": 0.99, "tool": "hack_the_planet", "args": {}, "needs": []}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("battery?")
+        assert d["route"] == "escalate" and "tool_not_allowed" in d["reason"]
+
+    def test_dangerous_tool_escalates_even_if_model_insists(self):
+        c = fake_client_with('{"confidence": 1.0, "tool": "run_command", "args": {"command": "ls"}, "needs": []}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("run ls")
+        assert d["route"] == "escalate" and "dangerous" in d["reason"]
+
+    def test_garbage_reply_escalates(self):
+        d = DecisionRouter(fake_client_with("meow meow"), "laya", full_registry()).decide("battery?")
+        assert d["route"] == "escalate" and d["reason"] == "unparseable_decision"
+
+    def test_client_error_escalates_never_raises(self):
+        class Dead:
+            def __call__(self, url, body):
+                raise OllamaError("down")
+        d = DecisionRouter(OllamaClient("http://x", request=Dead()), "laya", full_registry()).decide("battery?")
+        assert d["route"] == "escalate" and "unavailable" in d["reason"]
+
+    def test_long_input_escalates_without_model_call(self):
+        calls = []
+        class F:
+            def __call__(self, url, body):
+                calls.append(body)
+                return {"message": {"content": "{}"}, "done": True}
+        d = DecisionRouter(OllamaClient("http://x", request=F()), "laya", full_registry()).decide("word " * 30)
+        assert d["route"] == "escalate" and d["reason"] == "too_long_for_fast_path"
+        assert calls == []  # zero model calls: refused before wasting VRAM
+
+    def test_needs_vision_declared(self):
+        c = fake_client_with('{"confidence": 0.5, "tool": null, "args": null, "needs": ["llm", "vision"]}')
+        d = DecisionRouter(c, "laya", full_registry()).decide("what is on my screen")
+        assert d["route"] == "escalate"
+        assert set(d["needs"]) == {"llm", "vision"}
+
+    def test_parse_decision_rejects_bad_confidence(self):
+        assert _parse_decision('{"confidence": "high"}') is None
+        assert _parse_decision('{"confidence": 2.5}') is None
+        assert _parse_decision("no json here") is None
+
+    def test_parse_decision_strips_fences(self):
+        d = _parse_decision('```json\n{"confidence": 0.8}\n```')
+        assert d is not None and d["confidence"] == 0.8
+
+    def test_disabled_router_escalates(self):
+        d = DecisionRouter(fake_client_with("{}"), "laya", full_registry(), enabled=False).decide("x")
+        assert d["route"] == "escalate" and d["reason"] == "router_disabled"
+
+
+# ---------- M3: slot manager ----------
+
+class FakeUnloadClient:
+    def __init__(self, fail_model=None):
+        self.unloads = []
+        self.fail_model = fail_model
+
+    def unload(self, model):
+        self.unloads.append(model)
+        if model == self.fail_model:
+            raise OllamaError("boom")
+        return True
+
+
+class TestSlotManager:
+    def test_legal_pair_unloads_complement(self):
+        f = FakeUnloadClient()
+        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        r = m.ensure(["decision", "llm"])
+        assert r["ok"] and sorted(r["lanes"]) == ["decision", "llm"]
+        assert f.unloads == ["moondream"]  # only vision evicted
+
+    def test_three_lanes_refused_fail_safe(self):
+        f = FakeUnloadClient()
+        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        r = m.ensure(["decision", "llm", "vision"])
+        assert r["ok"] is False and r["error"] == "too_many_lanes"
+        assert sorted(f.unloads) == ["laya", "moondream", "qwen3.5:4b"]  # all evicted
+
+    def test_single_lane_ok(self):
+        f = FakeUnloadClient()
+        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        assert m.ensure(["vision"])["ok"]
+        assert sorted(f.unloads) == ["laya", "qwen3.5:4b"]
+
+    def test_unknown_lanes_ignored(self):
+        f = FakeUnloadClient()
+        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        assert m.ensure(["banana", "llm"])["lanes"] == ["llm"]
+
+    def test_unload_error_never_raises(self):
+        m = SlotManager(FakeUnloadClient(fail_model="qwen3.5:4b"), "laya", "qwen3.5:4b", "moondream")
+        assert m.ensure(["decision"])["ok"] is True
+
+    def test_current_bookkeeping(self):
+        m = SlotManager(FakeUnloadClient(), "laya", "qwen3.5:4b", "moondream")
+        m.ensure(["decision", "vision"])
+        assert m.current() == ["decision", "vision"]
+
+
+# ---------- M4: latency ----------
+
+class TestLatency:
+    def test_record_deltas(self, tmp_path):
+        log = LatencyLog(str(tmp_path / "latency.jsonl"))
+        clocks = {"wake": 0.0, "routed": 0.010, "acted": 0.020, "spoken": 0.030}
+        line = log.record("instant", clocks, {"tools": ["scroll"], "ok": True})
+        assert line["routed_ms"] == 10.0
+        assert line["acted_ms"] == 10.0
+        assert line["spoken_ms"] == 10.0
+        assert line["route"] == "instant" and line["tools"] == ["scroll"]
+
+    def test_append_writes_jsonl(self, tmp_path):
+        log = LatencyLog(str(tmp_path / "latency.jsonl"))
+        assert log.append({"route": "llm", "ok": True}) is True
+        raw = (tmp_path / "latency.jsonl").read_text()
+        assert json.loads(raw.strip())["route"] == "llm"
+
+    def test_append_never_raises_on_bad_path(self):
+        assert LatencyLog("/proc/definitely/not/writable/latency.jsonl").append({"a": 1}) is False
+
+
+# ---------- M5: Agent wiring ----------
+
+def make_agent(script, confirm=lambda q: True, cfg_extra=None, decision_content=None):
+    cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa2"})
+    cfg.max_tool_rounds = 3
+    for k, v in (cfg_extra or {}).items():
+        setattr(cfg, k, v)
+
+    class Seq:
+        def __init__(self):
+            self.n = 0
+        def __call__(self, url, body):
+            if url.endswith("/api/tags"):
+                return {"models": []}
+            if url.endswith("/api/chat") and body.get("model") == "laya":
+                return {"message": {"role": "assistant", "content": decision_content or ""}, "done": True}
+            msg = script[min(self.n, len(script) - 1)]
+            self.n += 1
+            return {"message": msg, "done": True, "done_reason": "stop"}
+
+    client = OllamaClient("http://x", request=Seq())
+    registry = full_registry()
+
+    class Mem:
+        def get(self, q):
+            return []
+
+    class TTS:
+        def speak(self, text):
+            return {"ok": True, "text": text}
+
+    class VisionStub:
+        def look(self, b64, q):
+            return {"ok": True, "description": "a screen"}
+
+    spoken = []
+    agent = Agent(cfg, client, registry, Mem(), TTS(), VisionStub(), confirm,
+                  speak_cb=spoken.append)
+    # headless CI has no xdotool//sys battery: fake the runner like real tests do
+    agent.ctx.run = lambda cmd, stdin_text="": (0, "Volume: 50%", "")
+    return agent, spoken
+
+
+class TestAgentFastPath:
+    def test_instant_route_skips_models(self):
+        agent, spoken = make_agent([{"role": "assistant", "content": "should not be used"}])
+        res = agent.handle("scroll down")
+        assert res["route"] == "instant"
+        assert res["actions"] == ["scroll"]
+        assert spoken == ["Scrolled, meow!"]
+
+    def test_decision_route_acts_with_small_model(self):
+        agent, spoken = make_agent(
+            [{"role": "assistant", "content": "unused"}],
+            cfg_extra={"decision_model": "laya"},
+            decision_content='{"confidence": 0.95, "tool": "volume_get", "args": {}, "needs": []}',
+        )
+        res = agent.handle("how loud is it right now?")
+        assert res["route"] == "decision"
+        assert res["actions"] == ["volume_get"]
+        assert "50" in res["spoken"]  # fake runner returns "Volume: 50%"
+
+    def test_decision_escalation_falls_through_to_llm(self):
+        agent, spoken = make_agent(
+            [{"role": "assistant", "content": "the answer from the big brain"}],
+            cfg_extra={"decision_model": "laya"},
+            decision_content='{"confidence": 0.3, "tool": null, "args": null, "needs": ["llm"]}',
+        )
+        res = agent.handle("what is the meaning of life")
+        assert res["route"] == "llm"
+        assert res["spoken"] == "the answer from the big brain"
+
+    def test_fast_path_disabled_preserves_v01_behavior(self):
+        agent, spoken = make_agent(
+            [{"role": "assistant", "content": "big brain reply"}],
+            cfg_extra={"fast_path": False},
+        )
+        res = agent.handle("scroll down")
+        assert "route" not in res or res.get("route") == "llm"
+        assert res["spoken"] == "big brain reply"
+
+    def test_latency_logged_per_request(self, tmp_path, monkeypatch):
+        agent, _ = make_agent([{"role": "assistant", "content": "hi"}],
+                              cfg_extra={"fast_path": False})
+        agent.latency = LatencyLog(str(tmp_path / "l.jsonl"))
+        agent.handle("hello there")
+        lines = (tmp_path / "l.jsonl").read_text().strip().splitlines()
+        assert len(lines) == 1
+        d = json.loads(lines[0])
+        assert d["route"] == "llm" and d["ok"] is True and "wake_ms" in d
+
+    def test_instant_still_hits_guardrail(self):
+        # "type rm -rf /" matches the type rule; args are serialized and
+        # the guardrail must block it even on the instant lane.
+        agent, spoken = make_agent([{"role": "assistant", "content": "unused"}])
+        res = agent.handle("type rm -rf /")
+        assert res["route"] == "instant"
+        assert "failed" in res["spoken"]  # guardrail blocked, honest failure reply
+
+    def test_decision_route_still_respects_confirm(self):
+        # clipboard_write is safe-class but goes through dispatch; deny via
+        # dangerous tool in denylist (close_window) - must escalate instead
+        agent, spoken = make_agent(
+            [{"role": "assistant", "content": "big brain handled it"}],
+            cfg_extra={"decision_model": "laya"},
+            decision_content='{"confidence": 0.99, "tool": "close_window", "args": {"title": "x"}, "needs": []}',
+        )
+        res = agent.handle("close that window")
+        assert res["route"] == "llm"  # dangerous tool never fast-pathed

@@ -51,6 +51,9 @@ class Config:
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
     fps: int = 10                     # cat animation rate
     field_vision_swap: bool = True     # unload brain before loading vision model
+    decision_model: str = ""           # small fast router model (Laya/Kev class); "" = disabled
+    decision_threshold: float = 0.75   # confidence needed to act without the big LLM
+    fast_path: bool = True             # instant grammar + decision routing layer
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

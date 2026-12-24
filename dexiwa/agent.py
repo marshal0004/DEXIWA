@@ -29,6 +29,11 @@ from .perception.vision import VisionLoop
 from .prompts import strip_thinking, system_prompt
 from .tools.registry import Registry, ToolContext
 
+from .fastpath import FastGrammar, spoken_for
+from .decision import DecisionRouter
+from .slots import SlotManager
+from .latency import LatencyLog, now as _now
+
 
 class Agent:
     def __init__(
@@ -51,6 +56,22 @@ class Agent:
         self.confirm = confirm
         self.speak_cb = speak_cb or self._default_speak
         self.history: list[dict] = []
+        # Fast layer (M1-M4): grammar -> decision router -> 2-slot manager.
+        # All injectable/stubbable; disabled when cfg.fast_path is False or
+        # no decision model is configured (plain brain path, v0.1 behavior).
+        self.grammar = FastGrammar(enabled=bool(getattr(cfg, "fast_path", True)))
+        self.router = DecisionRouter(
+            client, getattr(cfg, "decision_model", "") or "",
+            registry, threshold=float(getattr(cfg, "decision_threshold", 0.75)),
+            enabled=bool(getattr(cfg, "fast_path", True)) and bool(getattr(cfg, "decision_model", "")),
+        ) if registry else None
+        self.slots = SlotManager(
+            client,
+            getattr(cfg, "decision_model", "") or "",
+            cfg.brain_model, cfg.vision_model,
+        )
+        log_path = str(getattr(cfg, "data_dir", "") or "") + "/latency.jsonl"
+        self.latency = LatencyLog(log_path)
         self.ctx = ToolContext(
             run=self._real_run,
             confirm=confirm,
@@ -89,10 +110,45 @@ class Agent:
 
     def handle(self, text: str) -> dict:
         actions: list[str] = []
+        clocks = {"wake": _now()}
         try:
+            # -- Layer 0: instant grammar, zero model calls --
+            hit = self.grammar.match(text)
+            if hit is not None:
+                result = self.registry.dispatch(self.ctx, hit["tool"], hit["args"])
+                clocks["routed"] = clocks["acted"] = _now()
+                spoken = spoken_for(hit["tool"], result)
+                self.speak_cb(spoken)
+                clocks["spoken"] = _now()
+                self._log_latency("instant", clocks, [hit["tool"]], result.get("ok"))
+                return {"spoken": spoken, "actions": [hit["tool"]],
+                        "route": "instant"}
+            # -- Layer 1: decision model, escalate on doubt --
+            if self.router is not None and self.router.enabled:
+                d = self.router.decide(text)
+                clocks["routed"] = _now()
+                needs = set(d.get("needs") or [])
+                if d["route"] == "act":
+                    lanes = {"decision"} | needs
+                    self.slots.ensure(lanes)
+                    result = self.registry.dispatch(self.ctx, d["tool"], d["args"])
+                    clocks["acted"] = _now()
+                    spoken = spoken_for(d["tool"], result)
+                    self.speak_cb(spoken)
+                    clocks["spoken"] = _now()
+                    self._log_latency("decision", clocks, [d["tool"]], result.get("ok"))
+                    return {"spoken": spoken, "actions": [d["tool"]],
+                            "route": "decision", "confidence": d["confidence"]}
+                # escalate: decision + (llm if the router says so)
+                self.slots.ensure({"decision"} | ({"llm"} if "llm" in needs else set()))
+            else:
+                clocks["routed"] = clocks["wake"]
+            # -- Layer 2: the big brain (existing tool loop) --
             self._add_user(text)
             for _round in range(self.cfg.max_tool_rounds):
                 reply = self._chat(think=self.cfg.think_for_actions)
+                if _round == 0:
+                    clocks["model_first"] = _now()
                 self.history.append(reply)
                 calls = reply.get("tool_calls") or []
                 if not calls:
@@ -100,12 +156,15 @@ class Agent:
                     if not spoken:
                         spoken = "meow?"
                     self.speak_cb(spoken)
-                    return {"spoken": spoken, "actions": actions}
+                    clocks["spoken"] = _now()
+                    self._log_latency("llm", clocks, actions, True)
+                    return {"spoken": spoken, "actions": actions, "route": "llm"}
                 for call in calls:
                     fn = call.get("function", {})
                     name = fn.get("name", "")
                     args = fn.get("arguments", {})  # object per docs probe
                     result = self.registry.dispatch(self.ctx, name, args)
+                    clocks["acted"] = _now()
                     actions.append(name)
                     self.history.append(
                         {
@@ -118,11 +177,24 @@ class Agent:
             return {
                 "spoken": "I did my best, but that task was too long for me.",
                 "actions": actions,
+                "route": "llm",
             }
         except OllamaError as e:
             spoken = "My brain is not answering right now. Is Ollama running?"
             self.speak_cb(spoken)
+            self._log_latency("error", clocks, actions, False,
+                               extra={"error": str(e)[:120]})
             return {"spoken": spoken, "actions": actions, "error": str(e)}
+
+    def _log_latency(self, route: str, clocks: dict, actions: list,
+                     ok: bool, extra: dict | None = None):
+        try:
+            line = self.latency.record(route, clocks, {
+                "tools": actions, "ok": bool(ok), **(extra or {}),
+            })
+            self.latency.append(line)
+        except Exception:
+            pass  # logging must never break the assistant
 
     def _add_user(self, text: str):
         # long-term memory: inject any hits as a suffix, never as separate turns

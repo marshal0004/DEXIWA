@@ -38,6 +38,33 @@ ollama pull moondream
 python -m dexiwa.main --check   # all green = ready
 ```
 
+## The fast layer (v0.2)
+
+Three tiers so the cat feels instant on a 4GB card. Set
+`decision_model` in your config (e.g. a Laya/Kev-class 0.4-0.8B Ollama
+model) to enable the middle tier; it is off until then.
+
+```
+user text ─► 1. instant grammar  ─ (~1ms, zero model calls)
+                "scroll down", "open firefox", "next tab", "volume 30" ...
+             2. decision model   ─ (small, ~0.4-0.8B; act if confident)
+                high confidence ─► act directly
+                low confidence  ─► escalate to the big brain (3.)
+             3. big brain loop   ─ (qwen3.5:4b, full tool reasoning)
+```
+
+- **2-slot rule**: at most TWO models resident — decision+llm,
+  decision+vision, or llm+vision. The slot manager unloads the third
+  (Ollama `keep_alive:0`, docs-verified) so your 4GB VRAM never thrashes.
+- **Safety is lane-independent**: fast-path actions still go through the
+  same Registry guardrail; dangerous tools (`run_command`, `write_file`,
+  `close_window`) can never be fast-pathed — they always escalate.
+- **Latency clocks**: every request appends one JSONL line to
+  `~/.local/share/dexiwa/latency.jsonl` (wake/routed/model_first/acted/
+  spoken) so you can see exactly which tier eats the time.
+- Config: `decision_model`, `decision_threshold` (default 0.75),
+  `fast_path` (default on; grammar alone is safe with no decision model).
+
 ### Wayland users
 `ydotool` needs its daemon: `sudo systemctl enable --now ydotool` (or run
 `ydotoold`), because it drives a uinput virtual device. X11 works out of the

@@ -73,6 +73,14 @@ ollama pull qwen3.5:4b     # brain (~2.5GB)
 ollama pull moondream       # eyes (~1.7GB)
 ```
 
+**Optional fast layer (v0.2):** pull a small decision model (Laya/Kev
+class, 0.4–0.8B) and set `"decision_model": "<tag>"` in
+`~/.local/share/dexiwa/config.json`. Common commands ("scroll down",
+"open firefox", "volume 30", …) then run instantly with no model at all
+(grammar tier), and short unambiguous requests skip the 4B brain. Without
+a decision model, DEXIWA uses the instant grammar + big brain only —
+everything still works, just slower for non-grammar requests.
+
 First reply after boot takes longer (model loads into VRAM). With 4GB VRAM
 the brain and eyes time-share the GPU — DEXIWA swaps them automatically.
 
