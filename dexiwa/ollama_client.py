@@ -54,10 +54,105 @@ def _default_request(url: str, body: dict | None) -> dict:
         raise OllamaError(f"bad JSON from {url}: {e}")
 
 
+def _default_stream_request(url: str, body: dict):
+    """POST and yield parsed NDJSON chunks (one dict per line)."""
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            for line in resp:
+                line = line.strip()
+                if line:
+                    yield json.loads(line.decode())
+    except urllib.error.HTTPError as e:
+        raise OllamaError(f"HTTP {e.code} from {url}: {e.read().decode()[:200]}")
+    except urllib.error.URLError as e:
+        raise OllamaError(f"cannot reach {url}: {e.reason}")
+    except ValueError as e:
+        raise OllamaError(f"bad JSON from {url}: {e}")
+
+
+StreamFn = Callable[[str, dict], object]  # (url, body) -> iterator of chunk dicts
+
+
 class OllamaClient:
-    def __init__(self, base_url: str, request: RequestFn = _default_request):
+    def __init__(self, base_url: str, request: RequestFn = _default_request,
+                 stream_request: StreamFn | None = None):
         self.base = base_url.rstrip("/")
         self.request = request
+        self.stream_request = stream_request  # None: synthesize from request
+
+    def stream_chat(
+        self,
+        model: str,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        think: bool | str | None = None,
+        keep_alive: str = "30m",
+        on_text: Callable[[str], None] | None = None,
+    ):
+        """Stream a chat call; return the final assembled `message` dict.
+
+        Ollama NDJSON: each chunk {message: {role, content?}, done, done_reason};
+        tool_calls typically arrive complete in the final chunk. Every content
+        delta is passed to on_text(text_delta) as it arrives (the caller can
+        start speaking before generation finishes). Never invents fields:
+        if no tool_calls chunk appears, the message has none.
+
+        If no stream_request was injected, the non-streaming `request` is
+        used and its single response is re-emitted as one chunk + one done
+        chunk: same wire contract, zero real-time streaming (test fakes and
+        any non-streaming backends keep working unchanged)."""
+        body: dict = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "keep_alive": keep_alive,
+        }
+        if tools:
+            body["tools"] = tools
+        if think is not None:
+            body["think"] = think
+        if self.stream_request is None:
+            data = self.request(f"{self.base}/api/chat", {**body, "stream": False})
+            msg = data.get("message")
+            if not isinstance(msg, dict):
+                raise OllamaError(f"no message in response: {str(data)[:200]}")
+            if on_text is not None and msg.get("content"):
+                on_text(msg["content"])
+            return msg
+        final: dict = {}
+        content_parts: list[str] = []
+        has_tool_calls = False
+        for chunk in self.stream_request(f"{self.base}/api/chat", body):
+            if not isinstance(chunk, dict):
+                continue
+            msg = chunk.get("message")
+            if isinstance(msg, dict):
+                delta = msg.get("content")
+                if delta:
+                    content_parts.append(delta)
+                    if on_text is not None:
+                        on_text(delta)
+                if msg.get("tool_calls"):
+                    has_tool_calls = True
+                    final["tool_calls"] = msg["tool_calls"]
+                if msg.get("thinking"):
+                    final["thinking"] = msg["thinking"]
+            if chunk.get("done"):
+                final.setdefault("role", "assistant")
+                if not has_tool_calls:
+                    final["content"] = "".join(content_parts)
+                return final
+        # stream ended without a done chunk: assemble what we have
+        final.setdefault("role", "assistant")
+        if not has_tool_calls:
+            final["content"] = "".join(content_parts)
+        return final
 
     def chat(
         self,

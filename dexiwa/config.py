@@ -48,7 +48,7 @@ class Config:
     data_dir: str = ""
     think_for_actions: bool = False   # DEPRECATED, ignored: brain ALWAYS runs think=False
     max_tool_rounds: int = 8           # hard cap on think->act cycles per turn
-    max_history_turns: int = 12       # short-term memory window (messages)
+    max_history_turns: int = 6        # short-term window; small prompts re-eval faster on CPU
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
     fps: int = 10                     # cat animation rate
     field_vision_swap: bool = True     # unload brain before loading vision model
@@ -56,6 +56,7 @@ class Config:
     decision_threshold: float = 0.75   # confidence needed to act without the big LLM
     fast_path: bool = True             # instant grammar + decision routing layer
     brain_keep_alive: str = "5m"      # brain hold time; smaller = RAM freed sooner
+    decision_keep_alive: str = "30m"  # router is tiny (1.2GB): keep WARM - no cold reload between queries
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

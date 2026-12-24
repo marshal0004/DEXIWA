@@ -39,6 +39,10 @@ from .fastpath import FastGrammar, spoken_for
 from .decision import DecisionRouter
 from .slots import SlotManager
 from .latency import LatencyLog, now as _now
+import re as _re
+
+# first complete sentence in a streamed reply (ends . ! ? or ?!)
+_SENTENCE_RE = _re.compile(r"[^.!?]*[.!?](?:\?!)?" )
 
 
 class Agent:
@@ -67,6 +71,9 @@ class Agent:
         # Pure UI feedback; never affects routing or the reply.
         self.status_cb = status_cb or (lambda msg: None)
         self.history: list[dict] = []
+        # streaming state: early first-sentence speech during generation
+        self._stream_buf = ""
+        self._stream_spoke = False
         # Fast layer (M1-M4): grammar -> decision router -> 2-slot manager.
         # All injectable/stubbable; disabled when cfg.fast_path is False or
         # no decision model is configured (plain brain path, v0.1 behavior).
@@ -75,6 +82,7 @@ class Agent:
             client, getattr(cfg, "decision_model", "") or "",
             registry, threshold=float(getattr(cfg, "decision_threshold", 0.75)),
             enabled=bool(getattr(cfg, "fast_path", True)) and bool(getattr(cfg, "decision_model", "")),
+            keep_alive=getattr(cfg, "decision_keep_alive", "30m"),
         ) if registry else None
         self.slots = SlotManager(
             client,
@@ -108,21 +116,40 @@ class Agent:
         self.ctx.backend = backend
 
     def _chat(self):
-        """One brain call. think=False is a HARD RULE, not a config option:
-        the 4B brain on a CPU laptop must never burn 30-40s on a thinking
-        block (live failure 2026-12-24). Speed comes from the tool loop and
-        the fast layers, never from chain-of-thought."""
+        """One streamed brain call. think=False is a HARD RULE, not a config
+        option: the 4B brain on a CPU laptop must never burn 30-40s on a
+        thinking block (live failure 2026-12-24). Streaming + early first-
+        sentence speech is the jiwa/Freefall pattern: the cat starts talking
+        while generation is still running."""
         msgs = (
             [{"role": "system", "content": system_prompt(self.registry.tool_names())}]
             + self.history[-self.cfg.max_history_turns :]
         )
-        return self.client.chat(
+        # reset per-call streaming state (one early sentence per generation)
+        self._stream_buf = ""
+        self._stream_spoke = False
+        return self.client.stream_chat(
             self.cfg.brain_model,
             msgs,
             tools=self.registry.schemas(),
             think=False,
             keep_alive=getattr(self.cfg, "brain_keep_alive", "5m"),
+            on_text=self._on_brain_token,
         )
+
+    def _on_brain_token(self, delta: str):
+        """Called per streamed token: caption it, and speak the FIRST
+        complete sentence the moment it exists — while the model is still
+        writing the rest. Tool-call replies never stream text, so this
+        only fires on real prose."""
+        self.status_cb(f"[brain] {delta}")
+        if self._stream_spoke:
+            return
+        self._stream_buf += delta
+        m = _SENTENCE_RE.search(self._stream_buf)
+        if m and m.group(0).strip():
+            self._stream_spoke = True
+            self.speak_cb(strip_thinking(m.group(0)))
 
     def handle(self, text: str) -> dict:
         actions: list[str] = []
@@ -174,12 +201,24 @@ class Agent:
                 calls = reply.get("tool_calls") or []
                 if not calls:
                     spoken = strip_thinking(str(reply.get("content", "")))
-                    if not spoken:
-                        spoken = "meow?"
-                    self.speak_cb(spoken)
+                    if self._stream_spoke:
+                        # first sentence already spoke during streaming;
+                        # speak only the remainder (or nothing if it was all)
+                        rest = spoken[len(self._stream_buf.strip()):] if spoken.startswith(self._stream_buf.strip()) else spoken
+                        rest = rest.strip()
+                        if not rest:
+                            spoken_final = spoken  # nothing new to say
+                        else:
+                            spoken_final = rest
+                            self.speak_cb(rest)
+                    else:
+                        if not spoken:
+                            spoken = "meow?"
+                        spoken_final = spoken
+                        self.speak_cb(spoken)
                     clocks["spoken"] = _now()
                     self._log_latency("llm", clocks, actions, True)
-                    return {"spoken": spoken, "actions": actions, "route": "llm"}
+                    return {"spoken": spoken_final, "actions": actions, "route": "llm"}
                 for call in calls:
                     fn = call.get("function", {})
                     name = fn.get("name", "")
@@ -187,10 +226,12 @@ class Agent:
                     result = self.registry.dispatch(self.ctx, name, args)
                     clocks["acted"] = _now()
                     actions.append(name)
+                    # 400 chars: prompt re-eval on every round is the hidden
+                    # CPU tax; the brain needs the outcome, not the dump
                     self.history.append(
                         {
                             "role": "tool",
-                            "content": str(result)[:2000],
+                            "content": str(result)[:400],
                             "tool_name": name,
                         }
                     )

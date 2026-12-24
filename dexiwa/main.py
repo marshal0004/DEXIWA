@@ -56,26 +56,39 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     return agent
 
 
-def speak_pipeline(cfg):
-    """Return a speak(text) that runs piper then plays via aplay/paplay if present."""
+def speak_pipeline(cfg, blocking: bool = False):
+    """Return a speak(text) that runs piper then plays via aplay/paplay.
+
+    blocking=False (default): playback runs on a daemon thread so the
+    agent loop NEVER waits for audio to finish — the cat keeps hearing
+    while it meows (root cause 5 in PERFORMANCE.md).
+    """
+    import shutil
+
     from .speech import PiperTTS
 
     tts = PiperTTS(cfg.tts_voice or "en_US-amy-medium")
+    player = shutil.which("aplay") or shutil.which("paplay") or shutil.which("ffplay")
+
+    def _play(path: str):
+        import subprocess
+
+        try:
+            subprocess.Popen([player, path]).wait()
+        except Exception:
+            pass
 
     def speak(text: str):
         res = tts.speak(text)
-        if not res.get("ok"):
+        if not res.get("ok") or player is None:
             print(f"[dexiwa says] {text}")  # graceful fallback: text to terminal
             return
-        import shutil
-        import subprocess
+        if blocking:
+            _play(res["path"])
+        else:
+            import threading
 
-        player = shutil.which("aplay") or shutil.which("paplay") or shutil.which("ffplay")
-        if player:
-            try:
-                subprocess.Popen([player, res["path"]]).wait()
-            except Exception:
-                pass
+            threading.Thread(target=_play, args=(res["path"],), daemon=True).start()
 
     return speak
 

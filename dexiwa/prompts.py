@@ -28,7 +28,8 @@ def tool_rules(tools: list[str]) -> str:
     lines = [
         "Tool rules (STRICT):",
         "- When the user wants an action, call a tool. Never refuse a doable task.",
-        "- One tool call per reply; wait for the result before the next.",
+        "- Call ALL independent tools the request needs in ONE reply "
+        "(batch them); each round of waiting costs seconds on this machine.",
         "- After the last tool result, reply in ONE short spoken sentence.",
         "- Available tools: " + ", ".join(sorted(tools)) + ".",
         "- If a task needs a dangerous action, ask first. Never fake success.",

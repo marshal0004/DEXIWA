@@ -73,7 +73,35 @@ voice assistant is dominated by overlap, not by any single stage.
 - The models themselves being "wrong" (Kev vs Qwen — separate issue,
   see SETUP.md; switching routers won't fix any of the five above).
 
-## Fix plan (in order of payoff per effort)
+## Fix plan — STATUS (2026-12-24, second pass)
+
+1. **[FIXED] Stream the brain.** `OllamaClient.stream_chat()` parses
+   Ollama's NDJSON; the agent speaks the FIRST complete sentence while
+   generation is still running, then only the remainder at the end
+   (no repeat). If no `stream_request` is injected, it transparently
+   falls back to the non-streaming `request` (old fakes/backends work).
+2. **[FIXED] Allow batched tool calls.** The "one tool call per reply"
+   rule is gone from `prompts.py`; the prompt now says to batch all
+   independent tools into one reply, and the dispatch loop (which
+   already iterated `tool_calls`) executes them all in that round.
+   One generation for N actions instead of N generations. The old rule
+   is contract-pinned away (`TestPromptContracts`).
+3. **[FIXED] Shrink the prompt.** Tool results capped at 400 chars
+   (was 2000), history window 6 turns (was 12). Prompt re-eval on CPU
+   was the hidden tax; both are contract-tested.
+4. **[FIXED] Non-blocking playback.** `speak_pipeline(cfg, blocking=False)`
+   fires audio on a daemon thread: the loop keeps hearing while the cat
+   meows (root cause 5). Terminal fallback unchanged.
+5. **[FIXED] Router stays warm.** New `decision_keep_alive: "30m"`
+   (the 0.8B is tiny — cold-reloading it per query wasted seconds);
+   the 4B brain keeps `brain_keep_alive: "5m"` (it is the RAM hog).
+6. **[OPEN] Esc / double-space kill switch + speak-interrupt.** Not
+   built yet; the SIGUSR1 mic-mute hotkey pattern exists to copy.
+
+Mutations M1 (early speech removed), M2 (one-tool rule restored),
+M3 (truncation back to 2000) all caught by the suite; 190 passed.
+
+## Fix plan (in order of payoff per effort) — original, kept for the record
 
 1. **Stream the brain** (`stream: True`, parse the NDJSON): print/
    caption tokens as they arrive; speak the first sentence as soon as

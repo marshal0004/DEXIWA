@@ -109,6 +109,7 @@ class DecisionRouter:
         threshold: float = 0.75,
         max_words: int = 25,
         enabled: bool = True,
+        keep_alive: str = "30m",
     ):
         self.client = client
         self.model = decision_model
@@ -116,6 +117,7 @@ class DecisionRouter:
         self.threshold = threshold
         self.max_words = max_words
         self.enabled = enabled
+        self.keep_alive = keep_alive  # router is tiny: keep it WARM, no cold reloads
         self.lane = "decision"  # this module itself runs on the decision lane
 
     def decide(self, text: str) -> dict:
@@ -140,6 +142,7 @@ class DecisionRouter:
                 [{"role": "user", "content": _PROMPT.format(
                     tools=", ".join(self._allowed_tools()), text=t[:400])}],
                 think=False,
+                keep_alive=getattr(self, "keep_alive", "30m"),
             )
         except OllamaError as e:
             return {"route": "escalate", "confidence": 0.0,

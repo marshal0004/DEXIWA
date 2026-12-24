@@ -13,7 +13,12 @@ from dexiwa.tools.system import register_system_tools
 
 
 class FakeOllama:
-    """Scripted /api/chat responder matching the verified Ollama shapes."""
+    """Scripted /api/chat responder matching the verified Ollama shapes.
+
+    Doubles as both request and stream_request: non-stream calls return the
+    full message; stream calls synthesize per-token NDJSON chunks from the
+    same script (content split on spaces, tool_calls in the final chunk).
+    """
 
     def __init__(self, script):
         self.script = list(script)  # list of message dicts, consumed in order
@@ -27,6 +32,17 @@ class FakeOllama:
             return {"models": [{"name": "qwen3.5:4b"}]}
         msg = self.script.pop(0)
         return {"message": msg, "done": True, "done_reason": "stop"}
+
+    def __call_stream__(self, url, body):
+        self.calls.append((url, body))
+        msg = self.script.pop(0)
+        content = str(msg.get("content") or "")
+        for tok in content.split(" "):
+            if tok:
+                yield {"message": {"role": "assistant", "content": tok + " "}, "done": False}
+        if msg.get("tool_calls"):
+            yield {"message": {"role": "assistant", "tool_calls": msg["tool_calls"]}, "done": False}
+        yield {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"}
 
 
 class TestOllamaClient:
@@ -130,11 +146,80 @@ class TestAgentLoop:
         assert spoken == ["meow hi"]
         assert res["actions"] == []
 
+    def test_streamed_first_sentence_spoken_early(self):
+        # jiwa/Freefall pattern: the first complete sentence is spoken
+        # DURING generation; only the remainder is spoken at the end.
+        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
+        cfg.max_tool_rounds = 3
+        cfg.decision_model = ""
+        chunks = [
+            {"message": {"role": "assistant", "content": "The volume is"}, "done": False},
+            {"message": {"role": "assistant", "content": " 50 percent."}, "done": False},
+            {"message": {"role": "assistant", "content": " All good."}, "done": False},
+            {"message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "stop"},
+        ]
+        client = OllamaClient("http://x", request=lambda u, b: {},
+                              stream_request=lambda u, b: iter(chunks))
+        registry = Registry()
+        register_system_tools(registry)
+
+        class Mem:
+            def get(self, q):
+                return []
+
+        class TTS:
+            def speak(self, text):
+                return {"ok": True}
+
+        class VisionStub:
+            def look(self, b64, q):
+                return {"ok": True}
+
+        spoken = []
+        agent = Agent(cfg, client, registry, Mem(), TTS(), VisionStub(),
+                      lambda q: True, speak_cb=spoken.append)
+        res = agent.handle("tell me the volume")
+        assert spoken[0] == "The volume is 50 percent."  # early, mid-stream
+        assert res["spoken"] == "All good."              # remainder at end
+        assert len(spoken) == 2                          # no repeat of sentence 1
+
+    def test_stream_no_sentence_no_early_speak(self):
+        # no terminator before done -> nothing early, one speak at the end
+        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
+        cfg.max_tool_rounds = 3
+        cfg.decision_model = ""
+        chunks = [
+            {"message": {"role": "assistant", "content": "just words"}, "done": False},
+            {"message": {"role": "assistant", "content": " no end"}, "done": True, "done_reason": "stop"},
+        ]
+        client = OllamaClient("http://x", request=lambda u, b: {},
+                              stream_request=lambda u, b: iter(chunks))
+        registry = Registry()
+        register_system_tools(registry)
+
+        class Mem:
+            def get(self, q):
+                return []
+
+        class TTS:
+            def speak(self, text):
+                return {"ok": True}
+
+        class VisionStub:
+            def look(self, b64, q):
+                return {"ok": True}
+
+        spoken = []
+        agent = Agent(cfg, client, registry, Mem(), TTS(), VisionStub(),
+                      lambda q: True, speak_cb=spoken.append)
+        res = agent.handle("hello")
+        assert spoken == ["just words no end"]
+        assert res["spoken"] == "just words no end"
+
     def test_tool_call_round_trip(self):
         agent, fake, spoken = make_agent(
             [
-                {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "list_dir", "arguments": {"path": "."}}}]},
-                {"role": "assistant", "content": "folder listed"},
+                {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "list_dir", "arguments": {"path": "."}}}]},                {"role": "assistant", "content": "folder listed"},
             ]
         )
         res = agent.handle("list my files")
@@ -159,6 +244,38 @@ class TestAgentLoop:
             assert body["messages"][0]["role"] == "system"
             assert "DEXIWA" in body["messages"][0]["content"]
             assert any(t["function"]["name"] == "list_dir" for t in body["tools"])
+
+    def test_batched_tool_calls_one_round(self):
+        # Fix 2: several independent tools in ONE reply all dispatch in that
+        # same round — one generation for N actions, not N generations.
+        batched = {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "battery_status", "arguments": {}}},
+            {"function": {"name": "volume_get", "arguments": {}}},
+        ]}
+        agent, fake, spoken = make_agent(
+            [batched, {"role": "assistant", "content": "Done, boss."}]
+        )
+        agent.ctx.run = lambda cmd, stdin_text="": (0, "50%", "")
+        res = agent.handle("battery and volume please")
+        assert res["actions"] == ["battery_status", "volume_get"]  # both in round 1
+        assert len(fake.calls) == 2  # 1 tool round + 1 final reply, not 3 calls
+        roles = [m["role"] for m in agent.history]
+        assert roles == ["user", "assistant", "tool", "tool", "assistant"]
+
+    def test_tool_result_truncated_to_400(self):
+        # Fix 3: tool results are capped at 400 chars — prompt re-eval is the
+        # hidden CPU tax on every round (was 2000).
+        batched = {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "run_command",
+                          "arguments": {"command": "echo spam"}}}
+        ]}
+        agent, fake, spoken = make_agent(
+            [batched, {"role": "assistant", "content": "ok."}]
+        )
+        agent.ctx.run = lambda cmd, stdin_text="": (0, "y" * 5000, "")
+        agent.handle("run it")
+        tool_msgs = [m for m in agent.history if m["role"] == "tool"]
+        assert tool_msgs and all(len(m["content"]) <= 400 for m in tool_msgs)
 
     def test_max_rounds_stops_gracefully(self):
         tool_reply = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "list_dir", "arguments": {"path": "."}}}]}
@@ -331,3 +448,13 @@ class TestVision:
         v = VisionLoop(client, "brain", "eyes")
         res = v.look("b", "?")
         assert res["ok"] is False and "nope" in res["error"]
+
+
+class TestPromptContracts:
+    def test_batching_rule_in_system_prompt(self):
+        # Fix 2 pinned at the prompt level: the old "one tool per reply"
+        # rule (root cause 2) must never come back.
+        from dexiwa.prompts import system_prompt
+        p = system_prompt(["list_dir"])
+        assert "ONE reply" in p
+        assert "One tool call per reply" not in p

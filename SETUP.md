@@ -211,12 +211,16 @@ Drag Dexter around with the mouse — he does his drag-flail animation.
 
 Full fast-layer knobs: `fast_path` (grammar+router, default on),
 `decision_model` ("" = tier disabled), `decision_threshold` (0.75),
-`max_tool_rounds` (8), `max_history_turns` (12), `brain_keep_alive`
-(how long Ollama keeps the 4B brain in RAM after the last call — `5m`
-default; drop to `1m` on RAM-tight laptops).
+`max_tool_rounds` (8), `max_history_turns` (6 — small prompts re-eval
+faster on CPU), `brain_keep_alive` (4B brain RAM hold: `5m` default,
+`1m` on RAM-tight laptops), `decision_keep_alive` (`30m` — the tiny
+router stays warm so it never cold-reloads between queries).
 
 Note: `think_for_actions` is deprecated and ignored — the brain always
 runs with thinking disabled (`think: false`) for fast CPU replies.
+The brain also STREAMS now: the first complete sentence is spoken
+while generation is still running (see PERFORMANCE.md), and audio
+playback no longer blocks the listening loop.
 
 `OLLAMA_HOST` env var overrides the Ollama URL;
 `DEXIWA_HOME` moves all data elsewhere.
