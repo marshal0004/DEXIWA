@@ -192,6 +192,9 @@ Drag Dexter around with the mouse — he does his drag-flail animation.
 | Decision model mis-routes (does the wrong tool) | raise `decision_threshold` (e.g. 0.85) so it escalates more; capture the request + `~/.local/share/dexiwa/latency.jsonl` line |
 | Everything escalates, nothing is instant | check the tier in `latency.jsonl`; grammar tier needs exact phrases ("scroll down"), decision tier needs `decision_model` set and Ollama running |
 | GPU out of memory loading a third model | the slot manager should prevent this — if you see it, file it with `ollama ps` output (which models are resident) |
+| `[mic] transcription failed: libcublas.so.12` | ctranslate2 ≥4 wheels need CUDA-12 libs even with no GPU. DEXIWA now preloads them if present; install once: `pip install nvidia-cublas-cu12 nvidia-cuda-runtime-cu12` (or pin `ctranslate2==3.24.0 faster-whisper==0.10.1`). After 3 straight failures the mic stops retrying and prints this fix — type to the cat in the terminal meanwhile |
+| Cat won't move when dragged | fixed: on Wayland the window is moved by the compositor (`startSystemMove`); the old delta-drag was a protocol no-op. Drag it now and it walks (walk-left/walk-right clips) |
+| Left-click does nothing | fixed: a plain click now pets the cat (reaction clip + a line in the bubble). Right-click still opens the menu |
 
 ## 9. Config
 

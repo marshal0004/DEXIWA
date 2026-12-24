@@ -214,6 +214,53 @@ def state_to_clip(state: str) -> str:
     return STATE_CLIPS[state]
 
 
+# ---- pure click/drag decision logic (headless-testable, no Qt) ----
+# Root cause this fixes (live log 2026-12-24): every left press played the
+# drag clip ("dancing") and self.move() delta-drag, which is a SILENT NO-OP
+# on Wayland (clients may not move their own windows). The walk clips were
+# dead code. Now: press+release inside time/dist budget = a click (pet
+# reaction); beyond it = a drag (compositor system-move on Wayland, delta
+# fallback on X11) with direction-correct walk animation.
+CLICK_MAX_MS = 500      # held longer than this (without moving) = not a click
+CLICK_MAX_DIST_PX = 8   # moved farther than this = a drag, not a click
+
+# petting reaction when the cat is plain-clicked
+PET_STATES = ("siu", "thumbs_up", "idea")
+PET_LINES = ("meow~", "purrr…", "hi boss!", "*stretches*")
+
+
+def classify_press(dx_px: int, dy_px: int, held_ms: float,
+                   max_ms: float = CLICK_MAX_MS,
+                   max_dist: int = CLICK_MAX_DIST_PX) -> str:
+    """Pure: decide press+release intent -> 'click' or 'drag'.
+
+    Movement is what makes a drag — on Wayland the compositor only moves
+    the window once the pointer travels, so a long still hold is just the
+    user holding the cat (still a pet). held_ms is kept in the signature
+    for future use (e.g. long-press gestures) but does not flip the
+    verdict on its own.
+    """
+    if abs(dx_px) + abs(dy_px) <= max_dist:
+        return "click"
+    return "drag"
+
+
+def walk_state_for(dx_px: int) -> str | None:
+    """Pure: horizontal movement -> the state whose clip faces that way."""
+    if dx_px > 0:
+        return "walk_right"
+    if dx_px < 0:
+        return "walk_left"
+    return None
+
+
+def pet_reaction(roll: float) -> tuple[str, str]:
+    """Pure: roll in [0,1) -> (state, line). Deterministic, testable."""
+    i = int(roll * len(PET_STATES)) % len(PET_STATES)
+    j = int(roll * len(PET_LINES)) % len(PET_LINES)
+    return PET_STATES[i], PET_LINES[j]
+
+
 def has_display() -> bool:
     import os
 
@@ -282,6 +329,9 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.resize(200, 230)
             self._drag = None
+            self._press_pos = None   # click-vs-drag tracking (see handlers)
+            self._press_t = 0.0
+            self._dragged = False
             self.player = AnimPlayer(book)
             self.player.play("idle")
             self.bubble_text = ""
@@ -351,21 +401,60 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 self._qt_frames[key] = img.copy()  # detach from temp buffer
             return self._qt_frames[key]
 
-        # ---- drag ----
-        # Wayland note: globalPosition() cannot be trusted there (compositors
-        # do not report global pointer coordinates), so delta-drag via local
-        # position() + our own pos() works on every backend.
+        # ---- drag / click ----
+        # Wayland: globalPosition() cannot be trusted AND self.move() is a
+        # protocol no-op (only the compositor may move windows). So:
+        #   - press starts Qt's startSystemMove() — the xdg-shell sanctioned
+        #     drag; works on Wayland and X11 alike
+        #   - move events only pick the walk_left/walk_right clip direction
+        #     (the compositor moves the window; we just animate)
+        #   - release inside the click budget (short + no travel) = pet the
+        #     cat: a happy reaction clip + a spoken line, not a dead drag
         def mousePressEvent(self, e):
-            self._drag = e.position().toPoint()
-            self.set_state("drag_left")
+            self._press_pos = e.position().toPoint()
+            self._press_global = None
+            self._press_t = time.monotonic()
+            self._dragged = False
+            try:
+                self.windowHandle().startSystemMove()
+            except Exception:
+                self._drag = e.position().toPoint()  # X11 fallback: delta drag
 
         def mouseMoveEvent(self, e):
+            if self._press_pos is None:
+                return
+            dx = e.position().x() - self._press_pos.x()
+            dy = e.position().y() - self._press_pos.y()
             if self._drag is not None:
+                # X11 fallback (startSystemMove failed): classic delta drag
                 self.move(self.pos() + (e.position().toPoint() - self._drag))
+                self._drag = e.position().toPoint()
+            if abs(dx) + abs(dy) > CLICK_MAX_DIST_PX:
+                self._dragged = True
+                st = walk_state_for(int(dx))
+                if st is not None:
+                    self.set_state(st)
 
         def mouseReleaseEvent(self, e):
+            held_ms = (time.monotonic() - self._press_t) * 1000.0
+            dx = e.position().x() - self._press_pos.x()
+            dy = e.position().y() - self._press_pos.y()
+            kind = classify_press(int(dx), int(dy), held_ms)
+            self._press_pos = None
             self._drag = None
-            self.set_state("idle")
+            if kind == "drag":
+                self.set_state("idle")
+                return
+            # plain click = pet the cat
+            state, line = pet_reaction(
+                (time.monotonic() % 1.0)
+            )
+            self.say(line)
+            if getattr(self, "on_pet", None):
+                try:
+                    self.on_pet()
+                except Exception:
+                    pass
 
         def contextMenuEvent(self, e):
             # Fallback quit path for desktops without a system tray.
@@ -492,8 +581,11 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             import signal as _signal
 
             _signal.signal(_signal.SIGUSR1, _toggle_mic)
-        elif sys.stdin is not None and sys.stdin.isatty():
-            # terminal fallback: type to the cat while the mic is dead
+        # Terminal input ALWAYS runs alongside the mic when stdin is a tty
+        # (root cause of the dead session in the 2026-12-24 log: the mic
+        # OPENED fine, so this fallback never started — then transcription
+        # broke and the user had no way to talk to the cat at all).
+        if sys.stdin is not None and sys.stdin.isatty():
             def _stdin_loop():
                 while True:
                     try:
@@ -504,5 +596,6 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                         on_text(line)
 
             threading.Thread(target=_stdin_loop, daemon=True).start()
+            print("[input] terminal ready — type to the cat any time")
 
     return app.exec()

@@ -75,22 +75,103 @@ def vad_split(pcm16: bytes, rate: int = 16000) -> list[tuple[int, int]]:
     return segs
 
 
+# ---- CPU-only ctranslate2 fix (root cause of "libcublas.so.12 not found") ----
+# ctranslate2 >= 4.0 PyPI wheels are CUDA-12 builds: at MODEL LOAD time they
+# dlopen libcublas.so.12 / libcublasLt.so.12 / libcudart.so.12 even on
+# machines with no GPU, and die with
+#   RuntimeError: Library libcublas.so.12 is not found or cannot be loaded
+# (upstream: SYSTRAN/faster-whisper issues #717, #783). The libs dlopen fine
+# without a GPU, so the fix is to preload them with ctypes (RTLD_GLOBAL)
+# BEFORE WhisperModel() construction — then ctranslate2's own dlopen finds
+# the already-loaded sonames. Typical source: the nvidia-cublas-cu12 /
+# nvidia-cuda-runtime-cu12 pip packages (<site-packages>/nvidia/*/lib).
+CUDA_SONAMES = ("libcublasLt.so.12", "libcublas.so.12", "libcudart.so.12")
+CUDA_FIX_HINT = (
+    "CPU machines still need the CUDA-12 runtime libs ctranslate2 dlopens. "
+    "Fix: pip install nvidia-cublas-cu12 nvidia-cuda-runtime-cu12 "
+    "then restart DEXIWA (or: pip install ctranslate2==3.24.0 "
+    "faster-whisper==0.10.1)"
+)
+
+
+def find_cuda_libs(extra_dirs=None, include_system: bool = True) -> dict:
+    """Map soname -> first existing path. Pure, injectable, never raises.
+
+    Searches extra_dirs first, then the nvidia-* pip package layout under
+    every sys.path entry, then common system CUDA dirs. Missing sonames
+    are simply absent from the result.
+    """
+    import sys
+
+    dirs = [Path(d) for d in (extra_dirs or [])]
+    for parent in sys.path:
+        nv = Path(parent) / "nvidia"
+        if nv.is_dir():
+            for sub in sorted(nv.iterdir()):
+                lib = sub / "lib"
+                if lib.is_dir():
+                    dirs.append(lib)
+    if include_system:
+        dirs += [
+            Path("/usr/lib"), Path("/usr/lib64"),
+            Path("/usr/local/cuda/lib64"), Path("/opt/cuda/lib64"),
+        ]
+    found = {}
+    for soname in CUDA_SONAMES:
+        for d in dirs:
+            cand = d / soname
+            if cand.is_file():
+                found[soname] = str(cand)
+                break
+    return found
+
+
+def preload_cuda_libs(found: dict) -> list:
+    """ctypes.CDLL(path, RTLD_GLOBAL) each mapping; return loaded sonames.
+
+    Order matters (cublasLt before cublas) and failures are skipped, never
+    raised — preloading is best-effort.
+    """
+    import ctypes
+
+    loaded = []
+    for soname, path in found.items():
+        try:
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+            loaded.append(soname)
+        except OSError:
+            pass
+    return loaded
+
+
 class Transcriber:
-    def __init__(self, model_size: str = "small", compute: str = "int8"):
+    def __init__(self, model_size: str = "small", compute: str = "int8",
+                 whisper_cls=None):
         self.model_size = model_size
         self.compute = compute
         self._model = None
+        self._whisper_cls = whisper_cls  # injectable for tests; None = real import
 
     def _ensure_model(self):
         if self._model is not None:
             return
+        if self._whisper_cls is None:
+            try:
+                from faster_whisper import WhisperModel
+            except ImportError as e:
+                raise TranscriberUnavailable(
+                    "faster-whisper is not installed (pip install faster-whisper)"
+                ) from e
+            self._whisper_cls = WhisperModel
+        # CPU-only machines: satisfy ctranslate2's hard dlopen BEFORE load
+        preload_cuda_libs(find_cuda_libs())
         try:
-            from faster_whisper import WhisperModel
-        except ImportError as e:
-            raise TranscriberUnavailable(
-                "faster-whisper is not installed (pip install faster-whisper)"
-            ) from e
-        self._model = WhisperModel(self.model_size, compute_type=self.compute)
+            self._model = self._whisper_cls(self.model_size, compute_type=self.compute)
+        except RuntimeError as e:
+            if "libcublas" in str(e) or "libcudart" in str(e):
+                # the exact live failure on CPU-only Arch (2026-12-24 log)
+                raise TranscriberUnavailable(CUDA_FIX_HINT) from e
+            raise
 
     def transcribe(self, wav_path: str) -> dict:
         self._ensure_model()

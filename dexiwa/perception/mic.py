@@ -38,7 +38,7 @@ import threading
 import wave
 from pathlib import Path
 
-from ..speech import VAD_ENERGY, VAD_HANGOVER_MS, VAD_MIN_SPEECH_MS
+from ..speech import VAD_ENERGY, VAD_HANGOVER_MS, VAD_MIN_SPEECH_MS, TranscriberUnavailable
 
 MAX_SEGMENT_MS = 30_000  # force-close a segment after 30s of talking
 MS_PER_FRAME = 10  # VAD frame size, same as speech.vad_split
@@ -181,7 +181,14 @@ class MicListener:
                 self._segments.put(data)
 
     # ---- worker thread ----
+    # circuit breaker: after this many consecutive transcription failures,
+    # the listener stops trying (root cause of the repeated
+    # "[mic] transcription failed: libcublas..." spam in the 2026-12-24
+    # log) and announces the OFFLINE state once, clearly, with a fix.
+    MAX_TRANSCRIBE_FAILURES = 3
+
     def _run(self):
+        failures = 0
         while not self._stop.is_set():
             try:
                 data = self._segments.get(timeout=0.2)
@@ -189,8 +196,35 @@ class MicListener:
                 continue
             try:
                 self._transcribe(data)
+                failures = 0  # success resets the breaker
+            except TranscriberUnavailable as e:
+                print(
+                    f"[mic] transcription offline: {e}\n"
+                    "[mic] type to the cat in the terminal instead; "
+                    "mic segments are dropped until it is fixed"
+                )
+                self._drain_untranscribable()
+                return
             except Exception as e:
-                print(f"[mic] transcription failed: {type(e).__name__}: {e}")
+                failures += 1
+                if failures >= self.MAX_TRANSCRIBE_FAILURES:
+                    print(
+                        f"[mic] transcription failed {failures}x in a row "
+                        f"({type(e).__name__}: {e}) — mic loop giving up; "
+                        "type to the cat in the terminal instead"
+                    )
+                    self._drain_untranscribable()
+                    return
+                print(f"[mic] transcription failed ({failures}/{self.MAX_TRANSCRIBE_FAILURES}): "
+                      f"{type(e).__name__}: {e}")
+
+    def _drain_untranscribable(self):
+        """Give up quietly: drop any queued segments without transcribing."""
+        while True:
+            try:
+                self._segments.get_nowait()
+            except queue.Empty:
+                return
 
     def _transcribe(self, pcm: bytes) -> None:
         if not pcm:
