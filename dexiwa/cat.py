@@ -22,6 +22,9 @@ Contract (checked by tests/test_cat_sprites.py, no Qt needed):
 from __future__ import annotations
 
 import json
+import queue
+import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -252,8 +255,12 @@ def create_tray(app, win, icon, tray_cls, menu_cls, tooltip="DEXIWA — local de
         return None
 
 
-def run_gui(agent=None, cfg=None) -> int:
-    """The real-Dexter overlay window. Needs a display; returns Qt exit code."""
+def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
+    """The real-Dexter overlay window. Needs a display; returns Qt exit code.
+
+    use_mic: open the microphone so the cat can hear you; pass --no-mic on
+    the desktop to force the terminal-input fallback instead.
+    """
     if not has_display():
         raise RuntimeError("no DISPLAY/WAYLAND_DISPLAY: use --headless")
     from PyQt6.QtCore import Qt, QTimer
@@ -282,6 +289,7 @@ def run_gui(agent=None, cfg=None) -> int:
             self._last_frame_time = 0.0
             self._qt_frames: dict[tuple, QImage] = {}
 
+            self.events: queue.Queue = queue.Queue()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self._tick)
             self.timer.start(40)
@@ -305,8 +313,23 @@ def run_gui(agent=None, cfg=None) -> int:
                 return
             self.player.play(clip)
 
+        def _drain_events(self):
+            """Apply worker-thread events on the UI thread (Qt is not thread-safe)."""
+            try:
+                while True:
+                    kind, val = self.events.get_nowait()
+                    if kind == "say":
+                        self.say(val)
+                    elif kind == "listening":
+                        self.listening(val)
+                    elif kind == "thinking":
+                        self.thinking(val)
+            except queue.Empty:
+                pass
+
         # ---- animation ----
         def _tick(self):
+            self._drain_events()
             now = time.monotonic()
             interval = 1.0 / max(1, self.player.fps())
             if now - self._last_frame_time >= interval:
@@ -329,13 +352,16 @@ def run_gui(agent=None, cfg=None) -> int:
             return self._qt_frames[key]
 
         # ---- drag ----
+        # Wayland note: globalPosition() cannot be trusted there (compositors
+        # do not report global pointer coordinates), so delta-drag via local
+        # position() + our own pos() works on every backend.
         def mousePressEvent(self, e):
-            self._drag = e.globalPosition().toPoint() - self.pos()
+            self._drag = e.position().toPoint()
             self.set_state("drag_left")
 
         def mouseMoveEvent(self, e):
             if self._drag is not None:
-                self.move(e.globalPosition().toPoint() - self._drag)
+                self.move(self.pos() + (e.position().toPoint() - self._drag))
 
         def mouseReleaseEvent(self, e):
             self._drag = None
@@ -396,6 +422,59 @@ def run_gui(agent=None, cfg=None) -> int:
     signal.signal(signal.SIGINT, lambda *_: app.quit())
 
     if agent is not None:
-        agent.speak_cb = lambda text: win.say(text)
+        events = win.events
+        # speak(text) may run on a worker thread: bubble via the event queue
+        # (UI thread), audio via the blocking piper pipeline (worker thread).
+        _audio_speak = agent.speak_cb
+
+        def speak(text):
+            events.put(("say", text))
+            if _audio_speak is not None:
+                _audio_speak(text)
+
+        agent.speak_cb = speak
+
+        busy = threading.Lock()
+
+        def on_text(text):
+            text = (text or "").strip()
+            if not text:
+                return
+            if not busy.acquire(blocking=False):
+                speak("one thing at a time, boss")
+                return
+            events.put(("listening", False))
+            events.put(("thinking", True))
+            try:
+                agent.handle(text)
+            finally:
+                events.put(("thinking", False))
+                busy.release()
+
+        mic_started = False
+        if use_mic:
+            try:
+                from .perception.mic import MicListener
+                from .speech import Transcriber
+
+                stt_model = cfg.stt_model if cfg is not None else "small"
+                mic = MicListener(Transcriber(stt_model), on_text)
+                mic_started = mic.start()
+            except Exception as e:
+                print(f"[mic] unavailable: {e}")
+        if mic_started:
+            print("[mic] listening — just talk to the cat")
+        elif sys.stdin is not None and sys.stdin.isatty():
+            # terminal fallback: type to the cat while the mic is dead
+            def _stdin_loop():
+                while True:
+                    try:
+                        line = input("you> ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        return
+                    if line:
+                        on_text(line)
+
+            threading.Thread(target=_stdin_loop, daemon=True).start()
 
     return app.exec()

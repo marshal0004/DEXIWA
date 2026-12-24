@@ -73,11 +73,15 @@ box with xdotool/wmctrl/scrot.
 ## Run
 
 ```bash
-python -m dexiwa.main            # Dexter on screen + terminal prompts
+python -m dexiwa.main            # Dexter on screen; mic on (terminal input if mic dead)
 python -m dexiwa.main --headless # pure terminal chat
 python -m dexiwa.main --check    # environment self-test
-python -m dexiwa.main --mic      # (optional, if sounddevice installed) mic loop
+python -m dexiwa.main --no-mic   # GUI cat, but type to him in the terminal
 ```
+
+Mic needs `pip install sounddevice` plus PipeWire/PulseAudio. When the mic
+is on you will see `[mic] listening — just talk to the cat`; end a request
+with a short pause (~0.6s of silence) and Dexter will think, act, and speak.
 
 Talk to him in the terminal or by mic. Say things like:
 - "open firefox and search for cat toys"

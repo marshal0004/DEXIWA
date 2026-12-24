@@ -1,14 +1,15 @@
 """DEXIWA entrypoint: assemble agent + cat + mic loop.
 
 Usage:
-  dexiwa                  # GUI cat + push-to-talk via terminal prompt
+  dexiwa                  # GUI cat + microphone (terminal input if mic dead)
+  dexiwa --no-mic          # GUI cat, terminal input only
   dexiwa --headless       # no GUI; type into terminal
   dexiwa --check          # environment self-check (ollama, tools, models)
 
-The mic loop (sounddevice -> wav -> faster-whisper) runs on a thread and is
-ONLY started when --mic is passed and sounddevice is importable; otherwise
-input comes from the terminal. This keeps the app usable everywhere and the
-core testable without audio hardware.
+The mic loop (sounddevice -> energy VAD -> faster-whisper -> agent) runs on
+a worker thread and is started in GUI mode whenever the microphone opens;
+otherwise it falls back to reading terminal input (if stdin is a tty). The core
+is unchanged and stays testable without audio hardware.
 """
 
 from __future__ import annotations
@@ -166,7 +167,7 @@ def main(argv=None) -> int:
 
     from .cat import run_gui
 
-    return run_gui(agent, cfg)
+    return run_gui(agent, cfg, use_mic="--no-mic" not in argv)
 
 
 if __name__ == "__main__":

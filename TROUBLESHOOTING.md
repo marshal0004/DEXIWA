@@ -97,16 +97,48 @@ tools (home-dir only), or run the command yourself.
 
 ## 7. Audio issues (mic/TTS)
 
-- Mic: `sounddevice` needs PulseAudio/PipeWire running; check
-  `arecord -l` lists a device.
+- **The cat cannot hear me (GUI mode)**: check the startup line —
+  `[mic] listening — just talk to the cat` means the mic opened. If you
+  instead see `[mic] sounddevice not available`, run
+  `pip install sounddevice` (PipeWire/PulseAudio must be running). If the
+  line shows an open failure, test the device with `arecord -l` and check
+  it is not muted/occupied by another app.
+- **Mic is on but nothing happens**: the energy VAD needs you to PAUSE for
+  ~0.6s after speaking to close the segment. Speak up — very quiet mics
+  below the energy threshold are treated as silence. First transcription
+  also takes a while (faster-whisper model load).
+- **Everything typed works but voice does not**: run
+  `python -m dexiwa.main --no-mic` and type in the terminal; if typing
+  works, the problem is purely audio, not the brain.
 - STT: `pip install faster-whisper` (the `--check` line shows it).
 - TTS: `piper` must be installed or `python3 -m piper_tts` importable;
   otherwise the cat falls back to printing to the terminal (by design).
 
+## 7b. ydotoold on Arch: "Unit ydotool.service does not exist"
+
+Recent Arch packages ship the daemon binary `ydotoold` **without** a systemd
+unit. Set it up once:
+
+```bash
+# 1. uinput permission (one time)
+sudo groupadd -r uinput
+sudo usermod -aG uinput $USER
+echo 'KERNEL=="uinput", MODE="0660", GROUP="uinput", OPTIONS+="static_node=uinput"' \
+  | sudo tee /etc/udev/rules.d/80-uinput.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# 2. log out and back in (group membership), then start the daemon
+ydotoold &          # or make your own systemd unit for autostart
+```
+
+Verify: `pgrep ydotoold` shows a PID, and DEXIWA mouse/keyboard tools work
+on Wayland. Without the daemon, `ydotool` fails with a socket error — the
+cat's `click`/`type`/`move mouse` tools will report failure.
+
 ## 8. The tests (sanity of the install)
 
 ```bash
-python -m pytest tests/ -q     # must be 157 passed
+python -m pytest tests/ -q     # must be 168 passed
 python3 scripts/mutation_gate.py  # must catch 5/5 mutants, then green
 ```
 
