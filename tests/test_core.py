@@ -40,7 +40,9 @@ class TestConfig:
     def test_corrupt_config_file_falls_back(self, tmp_path):
         (tmp_path / "config.json").write_text("{not json")
         cfg = get_config(env={"DEXIWA_HOME": str(tmp_path)})
-        assert cfg.brain_model == "qwen3.5:4b"  # default survives
+        assert cfg.brain_model == "qwen3:4b"  # default survives
+        assert cfg.vision_model == "moondream:latest"
+        assert cfg.decision_model == "qwen3.5:0.8b"
 
 
 class TestPrompts:

@@ -5,11 +5,11 @@ desktop, with a Jiwa-style agent loop for full computer control. No cloud,
 no API keys, no streaming — everything runs on your machine.
 
 ```
-     qwen3.5:4b  (brain, Ollama)
+     qwen3:4b  (brain, Ollama)
           ↑↓  tool calls
    agent loop  ↔  20 tools (apps, mouse, keys, windows, files, shell, volume, vision)
           ↑                          ↑
-   faster-whisper (ears)        moondream (eyes, VRAM-swapped)
+   faster-whisper (ears)        moondream:latest (eyes, VRAM-swapped)
           ↑                          ↑
         mic                    grim/scrot screenshot
           ↓

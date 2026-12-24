@@ -39,8 +39,8 @@ def _ollama_url_from_env(env: dict) -> str:
 @dataclass
 class Config:
     ollama_url: str = "http://127.0.0.1:11434"
-    brain_model: str = "qwen3.5:4b"
-    vision_model: str = "moondream"
+    brain_model: str = "qwen3:4b"          # big brain (tool reasoning)
+    vision_model: str = "moondream:latest"    # eyes (note the :latest tag)
     stt_model: str = "small"          # faster-whisper model size
     stt_compute: str = "int8"          # faster-whisper compute type
     tts_voice: str = ""                # piper voice name or .onnx path; "" = auto
@@ -51,7 +51,7 @@ class Config:
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
     fps: int = 10                     # cat animation rate
     field_vision_swap: bool = True     # unload brain before loading vision model
-    decision_model: str = ""           # small fast router model (Laya/Kev class); "" = disabled
+    decision_model: str = "qwen3.5:0.8b"      # small fast router; "" = disabled
     decision_threshold: float = 0.75   # confidence needed to act without the big LLM
     fast_path: bool = True             # instant grammar + decision routing layer
 

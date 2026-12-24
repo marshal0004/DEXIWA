@@ -95,6 +95,7 @@ class TestOllamaClient:
 def make_agent(script, confirm=lambda q: True, mem_hits=None):
     cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
     cfg.max_tool_rounds = 3
+    cfg.decision_model = ""  # these tests exercise the big-brain lane only
     fake = FakeOllama(script)
     client = OllamaClient("http://x", request=fake)
     registry = Registry()

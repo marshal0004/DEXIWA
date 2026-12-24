@@ -21,7 +21,7 @@ sudo pacman -S --needed ollama piper ydotool wmctrl scrot xdotool xclip grim \
 
 | Package | What it gives DEXIWA |
 |---|---|
-| `ollama` | the brain server (qwen3.5:4b + moondream) |
+| `ollama` | the brain server (qwen3:4b + moondream:latest) |
 | `piper` | the mouth (TTS) |
 | `ydotool` | mouse/keyboard injection — works on X11 **and** Wayland |
 | `wmctrl` | window list/focus/close/move |
@@ -70,7 +70,7 @@ pip install faster-whisper piper-tts sounddevice pytest
 
 ```bash
 ollama pull qwen3.5:4b      # brain (~3.3GB)
-ollama pull moondream        # eyes (~1.7GB)
+ollama pull moondream:latest  # eyes (~1.7GB)
 ollama pull qwen3.5:0.8b     # decision router (~1.2GB) — the fast layer
 ```
 
@@ -82,15 +82,15 @@ ollama pull qwen3.5:0.8b     # decision router (~1.2GB) — the fast layer
 2. decision model    (qwen3.5:0.8b — same family as your brain)
       ├─ confidence ≥ threshold (0.75) → act directly, instantly
       └─ confidence low          → escalate to the 4B brain loop
-3. big brain loop    (qwen3.5:4b, full tool reasoning — unchanged v0.1 path)
+3. big brain loop    (qwen3:4b, full tool reasoning — unchanged v0.1 path)
 ```
 
 To enable the decision tier, edit `~/.local/share/dexiwa/config.json`:
 
 ```json
 {
-  "brain_model": "qwen3.5:4b",
-  "vision_model": "moondream",
+  "brain_model": "qwen3:4b",
+  "vision_model": "moondream:latest",
   "decision_model": "qwen3.5:0.8b",
   "decision_threshold": 0.75
 }
@@ -179,8 +179,8 @@ Drag Dexter around with the mouse — he does his drag-flail animation.
 
 ```json
 {
-  "brain_model": "qwen3.5:4b",
-  "vision_model": "moondream",
+  "brain_model": "qwen3:4b",
+  "vision_model": "moondream:latest",
   "decision_model": "qwen3.5:0.8b",
   "decision_threshold": 0.75,
   "tts_voice": "en_US-lessac-medium",

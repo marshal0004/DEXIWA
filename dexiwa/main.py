@@ -103,7 +103,7 @@ def run_check(cfg) -> int:
                 print(f"[!!] brain model '{cfg.brain_model}' NOT pulled (ollama pull {cfg.brain_model})")
                 ok = False
             if cfg.vision_model not in models:
-                print(f"[warn] vision model '{cfg.vision_model}' missing (ollama pull moondream)")
+                print(f"[warn] vision model '{cfg.vision_model}' missing (ollama pull {cfg.vision_model})")
         except OllamaError as e:
             print(f"[!!] tags failed: {e}")
             ok = False
