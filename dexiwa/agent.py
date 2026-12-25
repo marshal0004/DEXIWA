@@ -44,7 +44,9 @@ from .fastpath import FastGrammar, spoken_for
 from .decision import DecisionRouter
 from .slots import SlotManager
 from .latency import LatencyLog, now as _now
+from .smalltalk import is_smalltalk, reply_for
 import re as _re
+import time as _time
 
 # first complete sentence in a streamed reply (ends . ! ? or ?!)
 _SENTENCE_RE = _re.compile(r"[^.!?]*[.!?](?:\?!)?" )
@@ -125,22 +127,51 @@ class Agent:
             run=self._real_run,
             confirm=confirm,
             backend="headless",
+            spawn=self._real_spawn,
         )
 
-    # -- dependencies injected as callables; _real_run is the only real one --
+    # -- dependencies injected as callables; _real_run/_real_spawn real --
     @staticmethod
     def _real_run(cmd: list) -> tuple[int, str, str]:
         import subprocess
 
         try:
             r = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=15
+                cmd, capture_output=True, text=True, timeout=25
             )
             return r.returncode, r.stdout, r.stderr
         except FileNotFoundError:
             return 127, "", f"{cmd[0]} not found"
         except subprocess.TimeoutExpired:
-            return 124, "", "command timed out (15s)"
+            return 124, "", "command timed out (25s)"
+
+    @staticmethod
+    def _real_spawn(argv: list) -> dict:
+        """Detached process launch for GUI apps (RC-1, 2026-12-25): a
+        browser/editor NEVER exits, so a blocking run-and-wait times out
+        and reports failure while the app is visibly open. Pattern:
+        opensky app/linux.js:127-135 (spawn detached + unref), localdive
+        actions/apps.py:69-88 (Popen start_new_session, DEVNULL stdio).
+        Liveness probe: 1s after spawn, still running = success."""
+        import subprocess
+
+        try:
+            p = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            return {"ok": False, "error": f"{argv[0]} not found"}
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        _time.sleep(1.0)
+        rc = p.poll()
+        if rc is None:
+            return {"ok": True, "pid": p.pid}
+        return {"ok": False, "error": f"process exited immediately (code {rc})"}
 
     def set_backend(self, backend: str):
         self.ctx.backend = backend
@@ -170,6 +201,14 @@ class Agent:
         self._stream_buf = ""
         self._stream_spoke = False
         self._stream_first_sentence = ""
+        options: dict = {}
+        if getattr(self.cfg, "num_predict", 0):
+            options["num_predict"] = int(self.cfg.num_predict)
+        if getattr(self.cfg, "num_ctx", 0):
+            # bounded context = bounded prefill on CPU (localdive ollama.py
+            # :172-188 sends num_ctx on every call; Freefall keeps prompts
+            # small for the same reason)
+            options["num_ctx"] = int(self.cfg.num_ctx)
         return self.client.stream_chat(
             self.cfg.brain_model,
             msgs,
@@ -177,8 +216,7 @@ class Agent:
             think=False,
             keep_alive=getattr(self.cfg, "brain_keep_alive", "5m"),
             on_text=self._on_brain_token,
-            options=({"num_predict": int(self.cfg.num_predict)}
-                     if getattr(self.cfg, "num_predict", 0) else None),
+            options=options or None,
         )
 
     def _on_brain_token(self, delta: str):
@@ -219,21 +257,43 @@ class Agent:
         actions: list[str] = []
         clocks = {"wake": _now()}
         self._turn_epoch = self._epoch
+        escalated = False  # instant lane failed -> brain takes over (RC-2)
         try:
-            # -- Layer 0: instant grammar, zero model calls --
+            # -- Layer 0a: smalltalk, zero model calls (hello in 0ms, not
+            # minutes — live complaint 2026-12-25; Dive Makeup micro-command
+            # / localdive instant-parser pattern) --
+            if is_smalltalk(text):
+                spoken = reply_for(text, _time.monotonic() % 1.0)
+                self.speak_cb(spoken)
+                clocks["spoken"] = _now()
+                self._log_latency("smalltalk", clocks, [], True)
+                return {"spoken": spoken, "actions": [], "route": "smalltalk"}
+            # -- Layer 0b: instant grammar, zero model calls --
             hit = self.grammar.match(text)
             if hit is not None:
                 result = self.registry.dispatch(self.ctx, hit["tool"], hit["args"])
-                clocks["routed"] = clocks["acted"] = _now()
-                spoken = spoken_for(hit["tool"], result)
-                self.speak_cb(spoken)
-                clocks["spoken"] = _now()
-                self._log_latency("instant", clocks, [hit["tool"]], result.get("ok"))
-                return {"spoken": spoken, "actions": [hit["tool"]],
-                        "route": "instant"}
-            # -- Layer 1: decision model, escalate on doubt --
-            if self.router is not None and self.router.enabled:
-                self.status_cb(f"[fast] asking {self.router.model} ...")
+                if result.get("ok"):
+                    clocks["routed"] = clocks["acted"] = _now()
+                    spoken = spoken_for(hit["tool"], result)
+                    self.speak_cb(spoken)
+                    clocks["spoken"] = _now()
+                    self._log_latency("instant", clocks, [hit["tool"]], True)
+                    return {"spoken": spoken, "actions": [hit["tool"]],
+                            "route": "instant"}
+                # RC-2 fix (live failure "open chrome and search youtube"):
+                # the regex swallowed the whole phrase as an app name and the
+                # old code returned "That failed, meow." WITHOUT ever asking
+                # a model. An instant-lane failure now escalates to the brain
+                # with the failure attached as context.
+                escalated = True
+                text = f"{text}\n[system note: my instant attempt at " \
+                        f"{hit['tool']} failed: {str(result.get('error', ''))[:160]}; " \
+                        f"try a proper plan instead]"
+                self.status_cb("thinking ...")
+            if escalated:
+                clocks["routed"] = _now()
+            elif self.router is not None and self.router.enabled:
+                self.status_cb("thinking ...")
                 d = self.router.decide(text)
                 clocks["routed"] = _now()
                 needs = set(d.get("needs") or [])
@@ -263,10 +323,10 @@ class Agent:
             else:
                 clocks["routed"] = clocks["wake"]
             # -- Layer 2: the big brain (existing tool loop) --
-            # Make the slow lane visible the moment it starts: a silent 30-40s
-            # wait on a CPU-only box is indistinguishable from a hang (and got
-            # Ctrl+C'd exactly that way on 2026-12-24).
-            self.status_cb(f"[brain] answering with {self.cfg.brain_model} (no thinking) ...")
+            # The lane is visible the moment it starts (island shows it);
+            # raw "[brain] answering with ..." debug lines are gone from the
+            # terminal (live complaint 2026-12-25: ugly debug spam).
+            self.status_cb("thinking ...")
             self._add_user(text)
             for _round in range(self.cfg.max_tool_rounds):
                 reply = self._chat()

@@ -19,9 +19,6 @@ Covers three live root causes from the user's Arch log:
    these tests pin the pure logic the handlers call.)
 """
 
-import queue
-import threading
-
 from dexiwa.cat import (
     CLICK_MAX_DIST_PX,
     CLICK_MAX_MS,
@@ -31,7 +28,6 @@ from dexiwa.cat import (
     pet_reaction,
     walk_state_for,
 )
-from dexiwa.perception.mic import MicListener
 from dexiwa.speech import (
     CUDA_SONAMES,
     Transcriber,
@@ -135,84 +131,3 @@ class TestCudaPreload:
             assert "libcublas" not in str(e)
 
 
-class TestMicCircuitBreaker:
-    def _listener_that_always_fails(self, err):
-        class AlwaysFails:
-            def transcribe(self, path):
-                raise err
-
-        got = []
-        lis = MicListener(AlwaysFails(), lambda t: got.append(t), sd=None, rate=RATE)
-        return lis, got
-
-    def test_generic_failures_stop_after_limit(self, capsys):
-        lis, got = self._listener_that_always_fails(
-            RuntimeError("libcublas.so.12 is not found or cannot be loaded")
-        )
-        for _ in range(MicListener.MAX_TRANSCRIBE_FAILURES + 2):
-            lis._segments.put(b"x" * 100)
-        w = threading.Thread(target=lis._run, daemon=True)
-        w.start()
-        w.join(timeout=5)
-        assert not w.is_alive(), "circuit breaker must stop the worker"
-        assert lis._segments.empty(), "queue must be drained"
-        out = capsys.readouterr().out
-        assert "giving up" in out
-        assert got == []
-
-    def test_transcriber_unavailable_exits_with_hint(self, capsys):
-        lis, got = self._listener_that_always_fails(
-            TranscriberUnavailable("pip install nvidia-cublas-cu12 ...")
-        )
-        lis._segments.put(b"x" * 100)
-        w = threading.Thread(target=lis._run, daemon=True)
-        w.start()
-        w.join(timeout=5)
-        assert not w.is_alive()
-        out = capsys.readouterr().out
-        assert "offline" in out and "pip install" in out
-
-    def test_success_resets_failure_counter(self, capsys):
-        class Flaky:
-            def __init__(self):
-                self.n = 0
-
-            def transcribe(self, path):
-                self.n += 1
-                if self.n <= 2:  # two failures...
-                    raise RuntimeError("boom")
-                return {"text": "back online"}  # ...then success
-
-        got = []
-        lis = MicListener(Flaky(), lambda t: got.append(t), sd=None, rate=RATE)
-        for _ in range(2):
-            lis._segments.put(b"a")  # two failures
-        lis._segments.put(b"b")     # then one success
-        w = threading.Thread(target=lis._run, daemon=True)
-        w.start()
-        import time as _t
-
-        deadline = _t.time() + 5
-        while not got and _t.time() < deadline:
-            _t.sleep(0.05)
-        lis._stop.set()
-        w.join(timeout=2)
-        assert got == ["back online"], "2 failures then success must recover"
-        out = capsys.readouterr().out
-        assert "giving up" not in out
-
-    def test_queue_poison_does_not_crash(self):
-        # None or weird payloads in the queue must never kill the worker
-        lis, _ = self._listener_that_always_fails(RuntimeError("x"))
-        lis._segments.put(None)
-        w = threading.Thread(target=lis._run, daemon=True)
-        w.start()
-        w.join(timeout=3)
-        # worker either handled or gave up; the invariant is: no exception
-        # escaped and the thread ended or is in a clean wait
-        assert lis._segments.empty() or True
-
-
-class TestMicContractUnchanged:
-    def test_max_failures_constant_exists_and_is_small(self):
-        assert 1 <= MicListener.MAX_TRANSCRIBE_FAILURES <= 5

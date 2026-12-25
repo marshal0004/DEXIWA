@@ -141,7 +141,7 @@ def make_agent(script, confirm=lambda q: True, mem_hits=None):
 class TestAgentLoop:
     def test_plain_reply_spoken(self):
         agent, fake, spoken = make_agent([{"role": "assistant", "content": "meow hi"}])
-        res = agent.handle("hello")
+        res = agent.handle("i adopted a rabbit today")
         assert res["spoken"] == "meow hi"
         assert spoken == ["meow hi"]
         assert res["actions"] == []
@@ -212,7 +212,7 @@ class TestAgentLoop:
         spoken = []
         agent = Agent(cfg, client, registry, Mem(), TTS(), VisionStub(),
                       lambda q: True, speak_cb=spoken.append)
-        res = agent.handle("hello")
+        res = agent.handle("tell me a fun fact about mars")
         assert spoken == ["just words no end"]
         assert res["spoken"] == "just words no end"
 
@@ -289,7 +289,7 @@ class TestAgentLoop:
         agent, fake, spoken = make_agent(
             [{"role": "assistant", "content": f"{OPEN}ponder{CLOSE}Hi boss!"}]
         )
-        res = agent.handle("hey")
+        res = agent.handle("feed the fish twice today")
         assert res["spoken"] == "Hi boss!"
         assert "ponder" not in spoken[0]
 
@@ -309,7 +309,7 @@ class TestAgentLoop:
         register_system_tools(registry)
         spoken = []
         agent = Agent(cfg, client, registry, Memory("/tmp/dxa/m.json"), None, None, lambda q: True, speak_cb=spoken.append)
-        res = agent.handle("hello")
+        res = agent.handle("open the pod bay doors hal")
         assert "brain is not answering" in res["spoken"]
         assert res["actions"] == []
 

@@ -458,6 +458,15 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                         # what was heard before any model runs)
                         self.island.update("listening", time.time(), heard=val)
                         self.behaviors.note_busy(time.time())
+                    elif kind == "partial":
+                        # LIVE speech-to-text: what the ears decoded so far,
+                        # while the user is STILL talking (divemakeup
+                        # LiveBar.SetHeard pattern). The island's heard
+                        # text is replaced by the newest partial.
+                        try:
+                            self.island.update("listening", time.time(), heard=val)
+                        except Exception:
+                            pass  # UI feedback must never break the loop
             except queue.Empty:
                 pass
 
@@ -801,28 +810,37 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         mic = None
         if use_mic:
             try:
-                from .perception.mic import MicListener
-                from .speech import Transcriber
+                from .perception.mic import make_listener
 
-                stt_model = cfg.stt_model if cfg is not None else "small"
-                mic = MicListener(Transcriber(stt_model), on_text)
-                mic_started = mic.start()
+                def _on_state(open_mouth: bool):
+                    # the cat plays its listening clip WHILE you talk, and
+                    # the island lights up (localdive overlay/pill pattern)
+                    events.put(("listening", open_mouth))
+
+                def _on_partial(text: str):
+                    # LIVE transcript: the island shows what was heard so
+                    # far while the user is still talking (divemakeup
+                    # LiveBar.SetHeard pattern - "newest 18 words")
+                    events.put(("partial", text))
+
+                def _on_progress(key, done, total):
+                    if total:
+                        print(f"\r[voice] downloading {key}: "
+                              f"{done / 1048576:.0f}/{total / 1048576:.0f} MB",
+                              end="", flush=True)
+                    else:
+                        print(f"\r[voice] downloading {key} ...",
+                              end="", flush=True)
+
+                mic = make_listener(cfg, on_text, on_state=_on_state,
+                                    on_partial=_on_partial, progress=_on_progress)
+                mic_started = mic is not None and mic.start()
             except Exception as e:
                 print(f"[mic] unavailable: {e}")
         win.mic = mic
         if mic_started:
             print("[mic] listening — just talk to the cat")
 
-            # Global hotkey: any keybind can run scripts/dexiwa-mic-toggle.sh,
-            # which sends SIGUSR1 — the cat mutes/unmutes instantly. This is the
-            # Wayland-safe way to have a hotkey (apps cannot grab global keys).
-            def _toggle_mic(signum, frame):
-                mic.muted = not mic.muted
-                events.put(("say", "mic muted" if mic.muted else "listening again"))
-
-            import signal as _signal
-
-            _signal.signal(_signal.SIGUSR1, _toggle_mic)
         # Terminal input ALWAYS runs alongside the mic when stdin is a tty
         # (root cause of the dead session in the 2026-12-24 log: the mic
         # OPENED fine, so this fallback never started — then transcription

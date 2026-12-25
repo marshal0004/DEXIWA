@@ -63,7 +63,12 @@ class IslandModel:
         self.updated_at = now
 
     def heard_line(self) -> str:
-        return clamp_line(self.heard)
+        """The newest words of what was heard — divemakeup LiveBar
+        heardTail pattern: live partials grow forward, so the tail is the
+        part the user is saying RIGHT NOW (newest ~6 words kept)."""
+        words = " ".join(str(self.heard or "").split()).split(" ")
+        tail = " ".join(words[-6:]) if len(words) > 6 else " ".join(words)
+        return clamp_line(tail)
 
     def snapshot(self, now: float) -> dict:
         """What the island should show right now. Never raises.

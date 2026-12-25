@@ -23,6 +23,7 @@ import re
 # Deterministic spoken replies per tool (cat voice, no model involved).
 SPOKEN: dict[str, str] = {
     "open_app": "Opening {app}, meow!",
+    "open_url": "Opening {url}, meow!",
     "scroll": "Scrolled, meow!",
     "press_key": "Pressed {combo}, meow!",
     "type_text": "Typed it, meow!",
@@ -71,11 +72,25 @@ def _open_args(m: re.Match) -> dict | None:
     app = m.group("app").strip().rstrip(".!? ")
     if not app:
         return None
+    # 2026-12-25 (RC-2, live failure "open chrome and search youtube"):
+    # the old rule swallowed the WHOLE phrase as the app name, failed to
+    # resolve it, and (worse) returned instantly with "That failed, meow."
+    # Multi-step requests ("X and search Y", "X then Y") are NOT an app
+    # name: refuse the instant lane and let the brain plan it properly.
+    for marker in (" and ", " then ", " after ", " search ", " find ",
+                  " look ", " with ", " in ", " for "):
+        if marker in f" {app} ":
+            return None
     return {"app": app}
 
 
 # (compiled regex, tool name, args builder). First match wins.
 _RULES: list[tuple[re.Pattern, str, object]] = [
+    # URL rule BEFORE open_app: "open youtube.com" must not become an app
+    # lookup (live log: "open chrome and search youtube.com" class bugs).
+    (re.compile(
+        r"^open (?P<url>(?:https?://)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/\S*)?)$"
+    ), "open_url", lambda m: {"url": m.group("url")}),
     (re.compile(r"^open (?P<app>[a-z0-9][a-z0-9 ._+-]{0,30})$"), "open_app", _open_args),
     (re.compile(r"^scroll (up|down)(?: (?P<n>\d{1,2}))?$"), "scroll", _scroll_args),
     (re.compile(r"^next tab$"), "press_key", lambda m: {"combo": "ctrl+tab"}),

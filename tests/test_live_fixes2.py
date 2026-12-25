@@ -163,7 +163,7 @@ class TestStreamGate:
 
     def test_final_reply_is_answer_not_cot(self):
         agent, spoken = _make_agent()
-        result = agent.handle("hello")
+        result = agent.handle("tell me a fun fact")
         assert result["route"] == "llm"
         # spoken aloud: first answer sentence during stream, then the
         # remainder at completion — CoT never appears in either
@@ -275,10 +275,12 @@ class TestAgentChitchatWiring:
         spoken = []
         agent.speak_cb = spoken.append
         result = agent.handle("hello")
-        assert result["route"] == "chitchat"
-        assert result["spoken"] == "Meow! Hello!"
-        assert spoken == ["Meow! Hello!"]
-        # frame: the brain was never called
+        assert result["route"] in ("chitchat", "smalltalk")
+        # the deterministic smalltalk lane answers greetings BEFORE the
+        # router (faster); either way the reply is a canned greeting and
+        # THE BRAIN WAS NEVER CALLED — the point of this contract.
+        assert result["spoken"]
+        assert spoken == [result["spoken"]]
         assert agent.client.stream_calls == 0
 
 

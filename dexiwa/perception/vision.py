@@ -1,18 +1,28 @@
-"""Vision: screenshot -> moondream, with the 4GB-VRAM model swap.
+"""Vision: screenshot -> qwen3.5:4b (chat+VLM hybrid), now with grounding.
 
-The brain (qwen3.5:4b) and eyes (moondream) cannot both live in 4GB VRAM.
-Verified Ollama mechanism (docs/api.md): POST /api/chat with messages:[],
-keep_alive:0 unloads a model (done_reason="unload"). We unload the brain,
-ask the vision model, let it expire (keep_alive 0 on its call too), and the
-brain reloads on the next chat.
+The brain and eyes are the SAME model (qwen3.5:4b has chat + VLM in one
+set of weights) so there is no VRAM swap at all — vision and text route to
+the same resident model, exactly as the user asked (2026-12-25).
+
+v4 additions:
+- locate(): grounding via the localdive deixis transplant (grounding.py):
+  capture -> "Localize an element ... JSON {x,y} in [0,1000]" ->
+  point_from() maps the 0-1000 grid back through the Shot contract
+  {origin, scale} to real desktop pixels. This is the find-and-click
+  capability ("search for X and click it") every reference repo has
+  (localdive grounder.py, NOCA interaction.py grid_point, DeskDive
+  tools.rs normalized [0,1] targets).
 
 Contract (spec, checked by tests/test_vision.py):
 - look_prompt(question) -> str asking for a compact TEXT description incl.
   visible button text and element positions (never a chat with pixels).
 - VisionLoop(client, brain_model, vision_model).look(b64_png, question)
-  -> {"ok": True, "description": str}: unloads brain, calls vision model
-  with the image, and the description is strip_thinking-cleaned.
+  -> {"ok": True, "description": str}: calls the vision model with the
+  image, and the description is strip_thinking-cleaned.
   Any OllamaError -> {"ok": False, "error": ...} (never raises).
+- locate(shot, target) -> Point: qwen3.5:4b answers {x,y} in 0-1000
+  grid; Point.found=False with a note when the model refuses or gives no
+  position. Never raises.
 - The description is the ONLY thing that later enters chat context
   (KEY MEMORY TRICK from the plan).
 """
@@ -21,10 +31,19 @@ from __future__ import annotations
 
 import re
 
+from ..grounding import build_deixis_prompt, point_from
 from ..ollama_client import OllamaClient, OllamaError
+from ..platform.interfaces import Point, Shot
 from ..prompts import strip_thinking
 
 _THINK_OPEN = "<" + "think>"
+
+#: Grounding answer tokens (localdive grounder.py ANSWER_TOKENS = 128).
+ANSWER_TOKENS = 128
+#: localdive grounder.py MAX_SIDE = 1920: "small controls get lost at
+#: 1280, and Ollama sends the models no more than this" — small enough to
+#: be fast on CPU, large enough to find small buttons.
+GROUND_MAX_SIDE = 1920
 
 
 def look_prompt(question: str) -> str:
@@ -67,3 +86,41 @@ class VisionLoop:
             return {"ok": True, "description": desc}
         except OllamaError as e:
             return {"ok": False, "error": str(e)}
+
+    def locate(self, shot: Shot, target: str) -> Point:
+        """Ask the eyes where a thing is; Point in desktop pixels (localdive transplant).
+
+        The image is fitted to GROUND_MAX_SIDE with LANCZOS (small controls
+        get lost at lower resolutions — localdive grounder.py _fit), the
+        deixis prompt is asked with the image, and the model's {x,y} on a
+        0-1000 grid is mapped back through the Shot contract. Never raises;
+        a refusal or garbage answer is Point.found=False with a note.
+        """
+        from ..platform.screen import downscale
+
+        try:
+            image, _factor = downscale(shot.image, GROUND_MAX_SIDE)
+        except Exception:
+            image = shot.image
+        model_size = image.size
+        b64: str
+        try:
+            from ..platform.screen import png_base64
+
+            b64 = png_base64(image)
+        except Exception:
+            return Point(*shot.origin, found=False, note="cannot encode the screenshot")
+        prompt = build_deixis_prompt(target)
+        try:
+            msg = self.client.chat(
+                self.eyes,
+                [{"role": "user", "content": prompt}],
+                think=False,
+                keep_alive="30m",  # the hybrid model stays resident
+                images=[b64],
+                options={"num_predict": ANSWER_TOKENS},
+            )
+        except OllamaError as e:
+            return Point(*shot.origin, found=False, note=str(e))
+        reply = str(msg.get("content", ""))
+        return point_from(reply, shot, model_size)

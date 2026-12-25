@@ -42,10 +42,20 @@ def _inside_home(p: Path) -> bool:
 
 
 def run_command(ctx: ToolContext, args: dict) -> dict:
-    import shlex
-
-    argv = shlex.split(args["command"]) if isinstance(args["command"], str) else list(args["command"])
-    code, out, err = ctx.run(argv)
+    """Run a shell command. 2026-12-25 fix (RC-3): commands run through
+    `/bin/bash -c` — the live failure `ps aux | grep chromium` was
+    shlex-split into argv WITHOUT a shell, so `ps` received a literal `|`
+    argument and every piped/compound command failed. bash -c keeps the
+    guardrail meaning (patterns match the serialized args BEFORE exec)
+    while letting the model write normal shell syntax (pipes, &&, quotes).
+    Pattern: DeskDive src/subprocess/unix.rs:27-53 (own process group) —
+    approximated here with argv + timeout in the runner."""
+    cmd = args["command"]
+    if isinstance(cmd, (list, tuple)):
+        cmd = " ".join(str(c) for c in cmd)
+    code, out, err = ctx.run(["/bin/bash", "-c", str(cmd)])
+    if code == 127:
+        err = (err or "") + " (command not found — check the name)"
     return {
         "ok": code == 0,
         "exit_code": code,
@@ -155,7 +165,8 @@ def battery_status(ctx: ToolContext, args: dict) -> dict:
 def register_system_tools(registry) -> None:
     registry.register(
         "run_command",
-        "Run a shell command and return its output. Use for anything the other tools cannot do.",
+        "Run a shell command (full bash syntax: pipes, &&, quotes allowed) "
+        "and return stdout/stderr. Use when other tools cannot do it.",
         {
             "type": "object",
             "properties": {

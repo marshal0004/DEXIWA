@@ -116,14 +116,14 @@ DELTAS = ['Okay, the user said "hello." I need to respond warmly.',
 class TestNoTokenEcho:
     def test_statuses_carry_no_model_tokens(self):
         agent, _spoken, statuses = _agent_with_stream(DELTAS)
-        agent.handle("hello")
+        agent.handle("describe the moon")
         # only the lane-transition line may appear — never streamed tokens
         assert statuses, "lane transition must still be announced"
         assert all("Okay" not in s and "user said" not in s for s in statuses), statuses
 
     def test_no_status_per_token(self):
         agent, _spoken, statuses = _agent_with_stream(["a"] * 50 + ["\n\n", "Meow!"])
-        agent.handle("hello")
+        agent.handle("describe the moon")
         assert len(statuses) == 1, statuses  # one lane line, not 50 prints
 
 
@@ -132,15 +132,15 @@ class TestNoTokenEcho:
 class TestCancel:
     def test_cancel_midstream_returns_quietly(self):
         agent, spoken, _s = _agent_with_stream(DELTAS, cancel_after=1)
-        result = agent.handle("hello")
+        result = agent.handle("describe the moon")
         assert result["route"] == "cancelled"
         assert result["spoken"] == ""
         assert spoken == []  # no error line, no CoT — quiet unwind
 
     def test_next_turn_works_after_cancel(self):
         agent, spoken, _s = _agent_with_stream(DELTAS, cancel_after=1)
-        agent.handle("hello")
-        result = agent.handle("hello")
+        agent.handle("describe the moon")
+        result = agent.handle("describe the moon again")
         assert result["route"] == "llm"
         assert "Meow!" in " ".join(spoken), spoken
 

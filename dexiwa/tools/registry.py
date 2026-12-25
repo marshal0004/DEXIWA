@@ -46,11 +46,22 @@ _GUARD = [re.compile(p) for p in DESTRUCTIVE_PATTERNS]
 
 @dataclass
 class ToolContext:
-    """Everything a tool may touch. Injected — no globals, no direct subprocess."""
+    """Everything a tool may touch. Injected — no globals, no direct subprocess.
+
+    spawn (2026-12-25, RC-1): detached process launcher for GUI apps.
+    ctx.run(cmd) BLOCKS until the command exits — correct for `scrot`,
+    `pactl`, `bash -c` one-shots, and WRONG for app launching (a browser
+    never exits; the 15s timeout then killed/failed it: live log "open
+    firefox" -> "That failed, meow."). Tools that launch apps call
+    ctx.spawn(argv) -> {"ok", "pid"} (Popen, start_new_session, DEVNULL fds
+    — the opensky/localdive pattern: opensky app/linux.js:127-135,
+    localdive actions/apps.py:69-88) and then check liveness themselves."""
+
     run: Callable[[list], tuple[int, str, str]]
     confirm: Callable[[str], bool]
     backend: str = "unknown"  # "x11" | "wayland" | "headless"
     state: dict = field(default_factory=dict)
+    spawn: Callable[[list], dict] | None = None
 
 
 @dataclass

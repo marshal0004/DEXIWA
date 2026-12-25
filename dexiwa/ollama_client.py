@@ -79,12 +79,88 @@ def _default_stream_request(url: str, body: dict):
 StreamFn = Callable[[str, dict], object]  # (url, body) -> iterator of chunk dicts
 
 
+def _repair_arguments(value) -> object:
+    """qwen-family tool-call repair (DeskDive ollama.rs / NOCA argument_repair).
+
+    Ollama's docs say tool_calls.function.arguments is an OBJECT, but real
+    qwen runs (DeskDive's NDJSON absorb: `function["arguments"].toString()`;
+    NOCA enables repair_json_arguments for the whole qwen family) sometimes
+    emit the arguments as a JSON STRING. A string that parses to an object
+    is unwrapped; anything unusable becomes {} so schema validation flags
+    it instead of the agent crashing on a str where a dict is expected."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            import json as _json
+
+            parsed = _json.loads(text)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+def normalize_tool_calls(reply: dict) -> dict:
+    """Normalize a message's tool_calls to the shape the agent loop expects:
+    [{function: {name: str, arguments: dict(object)}}], ids synthesized when
+    missing (DeskDive ollama.rs: "call['id'].as_str() ... unwrap_or_else
+    Uuid::new_v4"). Never drops calls; never invents them."""
+    calls = reply.get("tool_calls")
+    if not isinstance(calls, list):
+        return reply
+    fixed = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function")
+        if isinstance(fn, str):
+            import json as _json
+
+            try:
+                fn = _json.loads(fn)
+            except ValueError:
+                continue
+        if not isinstance(fn, dict):
+            continue
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        fixed.append(
+            {
+                "id": call.get("id") or "",
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": _repair_arguments(fn.get("arguments")),
+                },
+            }
+        )
+    if fixed:
+        reply["tool_calls"] = fixed
+    else:
+        reply.pop("tool_calls", None)
+    return reply
+
+
 class OllamaClient:
     def __init__(self, base_url: str, request: RequestFn = _default_request,
                  stream_request: StreamFn | None = None):
         self.base = base_url.rstrip("/")
         self.request = request
-        self.stream_request = stream_request  # None: synthesize from request
+        # 2026-12-25 root cause (RC-4): production built the client with NO
+        # stream_request, so stream_chat silently fell back to a blocking
+        # `stream:false` call — the "speak first sentence while generating"
+        # machinery in agent.py was DEAD CODE in the real app (the live log's
+        # 1-3 minute dead-air replies). Fix: default to REAL NDJSON streaming
+        # whenever no test fake was injected. A custom injected `request`
+        # (test harnesses) keeps the old non-streaming fallback.
+        if stream_request is None and request is _default_request:
+            stream_request = _default_stream_request
+        self.stream_request = stream_request
 
     def stream_chat(
         self,
@@ -129,7 +205,7 @@ class OllamaClient:
                 raise OllamaError(f"no message in response: {str(data)[:200]}")
             if on_text is not None and msg.get("content"):
                 on_text(msg["content"])
-            return msg
+            return normalize_tool_calls(msg)
         final: dict = {}
         content_parts: list[str] = []
         has_tool_calls = False
@@ -152,12 +228,12 @@ class OllamaClient:
                 final.setdefault("role", "assistant")
                 if not has_tool_calls:
                     final["content"] = "".join(content_parts)
-                return final
+                return normalize_tool_calls(final)
         # stream ended without a done chunk: assemble what we have
         final.setdefault("role", "assistant")
         if not has_tool_calls:
             final["content"] = "".join(content_parts)
-        return final
+        return normalize_tool_calls(final)
 
     def chat(
         self,
@@ -196,7 +272,7 @@ class OllamaClient:
         msg = data.get("message")
         if not isinstance(msg, dict):
             raise OllamaError(f"no message in response: {str(data)[:200]}")
-        return msg
+        return normalize_tool_calls(msg)
 
     def unload(self, model: str) -> bool:
         data = self.request(
@@ -219,6 +295,24 @@ class OllamaClient:
     def is_alive(self) -> bool:
         try:
             self.request(f"{self.base}/api/tags", None)
+            return True
+        except OllamaError:
+            return False
+
+    def warm(self, model: str, keep_alive: str = "30m") -> bool:
+        """Pre-load a model so the FIRST real reply is not a cold load
+        (GBs from disk, tens of seconds on a laptop). One-token chat call;
+        best-effort, never raises. Pattern from localdive providers/ollama.py
+        :81-101 (/api/ps check before load)."""
+        try:
+            if model in self.loaded_models():
+                return True
+            self.chat(
+                model,
+                [{"role": "user", "content": "hi"}],
+                keep_alive=keep_alive,
+                options={"num_predict": 1},
+            )
             return True
         except OllamaError:
             return False

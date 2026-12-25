@@ -23,6 +23,7 @@ from .memory import Memory
 from .ollama_client import OllamaClient, OllamaError
 from .perception.vision import VisionLoop
 from .tools.desktop import register_desktop_tools
+from .tools.shell import register_shell_tools
 from .tools.system import register_system_tools
 from .tools.vision_tool import register_vision_tool
 
@@ -43,11 +44,12 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     from .tools.registry import Registry
 
     registry = Registry()
-    register_desktop_tools(registry)
+    vision = VisionLoop(client, cfg.brain_model, cfg.vision_model)
+    register_desktop_tools(registry, vision=vision)
     register_system_tools(registry)
+    register_shell_tools(registry)
     memory = Memory(cfg.memory_path)
     tts = None  # piper invoked by the caller-provided speak pipeline
-    vision = VisionLoop(client, cfg.brain_model, cfg.vision_model)
     confirm = confirm or (lambda question: input(f"\n[confirm] {question} [y/N] ").strip().lower() == "y")
     agent = Agent(cfg, client, registry, memory, tts, vision, confirm,
                   speak_cb=speak_cb, status_cb=status_cb)
@@ -126,16 +128,22 @@ def run_check(cfg) -> int:
         ok = False
     for tool, why in [
         ("piper", "TTS voice"),
-        ("faster-whisper", "STT (pip package)"),
-        ("wmctrl", "window management"),
-        ("scrot", "screenshots (X11)"),
-        ("grim", "screenshots (Wayland)"),
-        ("xdotool", "mouse/keys (X11)"),
-        ("ydotool", "mouse/keys (Wayland)"),
+        ("sherpa-onnx", "STT+VAD (pip package, CPU-only)"),
+        ("sounddevice", "microphone capture (pip package)"),
+        ("python-xlib", "in-process X11 input/windows (pip package)"),
+        ("pynput", "in-process input backend (pip package)"),
+        ("mss", "fast screenshots (pip package)"),
+        ("scrot", "screenshots fallback (X11)"),
+        ("grim", "screenshots fallback (Wayland)"),
     ]:
-        present = True
-        if tool == "faster-whisper":
-            present = _module_available("faster_whisper")
+        if tool in ("sherpa-onnx", "sounddevice", "python-xlib", "pynput", "mss"):
+            present = _module_available({
+                "sherpa-onnx": "sherpa_onnx",
+                "sounddevice": "sounddevice",
+                "python-xlib": "Xlib",
+                "pynput": "pynput",
+                "mss": "mss",
+            }[tool])
         else:
             present = shutil.which(tool) is not None
         mark = "ok" if present else "missing"
@@ -143,7 +151,13 @@ def run_check(cfg) -> int:
     backend = detect_backend()
     print(f"[info] session backend: {backend}")
     if backend == "wayland":
-        print("[info] Wayland: ydotoold must run for mouse/keys (see README)")
+        print("[info] Wayland: in-process control needs XWayland (DISPLAY set); "
+              "otherwise wtype/ydotoold fallbacks apply (see README)")
+    from . import platform
+    if platform.actuator() is not None:
+        print("[ok] XTEST actuator live (in-process input control)")
+    if platform.screen() is not None:
+        print("[ok] mss capture live (in-process screenshots)")
     print("== done ==")
     return 0 if ok else 1
 
