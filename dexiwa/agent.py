@@ -44,6 +44,7 @@ from .decision import DecisionRouter
 from .slots import SlotManager
 from .latency import LatencyLog, now as _now
 from .smalltalk import is_smalltalk, reply_for
+from .convo import get_convo
 import re as _re
 import time as _time
 
@@ -175,6 +176,18 @@ class Agent:
     def set_backend(self, backend: str):
         self.ctx.backend = backend
 
+    def _status(self, msg: str):
+        """Lane transitions: UI callback + conversation log (v7)."""
+        self.status_cb(msg)
+        get_convo().think(msg)
+
+    def _dispatch(self, name: str, args) -> dict:
+        """registry.dispatch + TOOL line in the conversation log (v7):
+        what command ran, with which args, and what came back."""
+        result = self.registry.dispatch(self.ctx, name, args)
+        get_convo().tool(name, args, result)
+        return result
+
     def cancel(self) -> None:
         """Cancel the in-flight turn (if any). Never raises; idempotent."""
         self._epoch += 1
@@ -266,17 +279,20 @@ class Agent:
                 self.speak_cb(spoken)
                 clocks["spoken"] = _now()
                 self._log_latency("smalltalk", clocks, [], True)
+                get_convo().route("smalltalk", clocks["spoken"] - clocks["wake"])
                 return {"spoken": spoken, "actions": [], "route": "smalltalk"}
             # -- Layer 0b: instant grammar, zero model calls --
             hit = self.grammar.match(text)
             if hit is not None:
-                result = self.registry.dispatch(self.ctx, hit["tool"], hit["args"])
+                result = self._dispatch(hit["tool"], hit["args"])
                 if result.get("ok"):
                     clocks["routed"] = clocks["acted"] = _now()
                     spoken = spoken_for(hit["tool"], result)
                     self.speak_cb(spoken)
                     clocks["spoken"] = _now()
                     self._log_latency("instant", clocks, [hit["tool"]], True)
+                    get_convo().route("instant", clocks["spoken"] - clocks["wake"],
+                                      [hit["tool"]])
                     return {"spoken": spoken, "actions": [hit["tool"]],
                             "route": "instant"}
                 # RC-2 fix (live failure "open chrome and search youtube"):
@@ -288,23 +304,25 @@ class Agent:
                 text = f"{text}\n[system note: my instant attempt at " \
                         f"{hit['tool']} failed: {str(result.get('error', ''))[:160]}; " \
                         f"try a proper plan instead]"
-                self.status_cb("thinking ...")
+                self._status("thinking ...")
             if escalated:
                 clocks["routed"] = _now()
             elif self.router is not None and self.router.enabled:
-                self.status_cb("thinking ...")
+                self._status("thinking ...")
                 d = self.router.decide(text)
                 clocks["routed"] = _now()
                 needs = set(d.get("needs") or [])
                 if d["route"] == "act":
                     lanes = {"decision"} | needs
                     self.slots.ensure(lanes)
-                    result = self.registry.dispatch(self.ctx, d["tool"], d["args"])
+                    result = self._dispatch(d["tool"], d["args"])
                     clocks["acted"] = _now()
                     spoken = spoken_for(d["tool"], result)
                     self.speak_cb(spoken)
                     clocks["spoken"] = _now()
                     self._log_latency("decision", clocks, [d["tool"]], result.get("ok"))
+                    get_convo().route("decision", clocks["spoken"] - clocks["wake"],
+                                      [d["tool"]])
                     return {"spoken": spoken, "actions": [d["tool"]],
                             "route": "decision", "confidence": d["confidence"]}
                 if d["route"] == "chitchat":
@@ -314,6 +332,7 @@ class Agent:
                     self.speak_cb(spoken)
                     clocks["spoken"] = _now()
                     self._log_latency("chitchat", clocks, [], True)
+                    get_convo().route("chitchat", clocks["spoken"] - clocks["wake"])
                     return {"spoken": spoken, "actions": [],
                             "route": "chitchat",
                             "confidence": d.get("confidence", 1.0)}
@@ -325,7 +344,7 @@ class Agent:
             # The lane is visible the moment it starts (island shows it);
             # raw "[brain] answering with ..." debug lines are gone from the
             # terminal (live complaint 2026-12-25: ugly debug spam).
-            self.status_cb("thinking ...")
+            self._status("thinking ...")
             self._add_user(text)
             for _round in range(self.cfg.max_tool_rounds):
                 reply = self._chat()
@@ -338,7 +357,13 @@ class Agent:
                     # final_answer: qwen3 with think=False still prepends
                     # untagged deliberation ("Okay, the user said ...") —
                     # never speak it (live failure 2026-12-25)
-                    spoken = final_answer(str(reply.get("content", "")))
+                    raw = str(reply.get("content", ""))
+                    # BRAIN line in the conversation log: the model's raw
+                    # output before final_answer strips it — the pair
+                    # (YOU heard) + (BRAIN raw) is what tells us whether
+                    # garbage came from the mic or from the model (v7)
+                    get_convo().brain(raw)
+                    spoken = final_answer(raw)
                     if self._stream_spoke:
                         # first answer sentence already spoke during
                         # streaming; speak only the remainder
@@ -357,12 +382,13 @@ class Agent:
                         self.speak_cb(spoken)
                     clocks["spoken"] = _now()
                     self._log_latency("llm", clocks, actions, True)
+                    get_convo().route("llm", clocks["spoken"] - clocks["wake"], actions)
                     return {"spoken": spoken_final, "actions": actions, "route": "llm"}
                 for call in calls:
                     fn = call.get("function", {})
                     name = fn.get("name", "")
                     args = fn.get("arguments", {})  # object per docs probe
-                    result = self.registry.dispatch(self.ctx, name, args)
+                    result = self._dispatch(name, args)
                     clocks["acted"] = _now()
                     actions.append(name)
                     # 400 chars: prompt re-eval on every round is the hidden
@@ -375,6 +401,7 @@ class Agent:
                         }
                     )
             self.speak_cb("I did my best, but that task was too long for me.")
+            get_convo().route("llm (max rounds)", _now() - clocks["wake"], actions)
             return {
                 "spoken": "I did my best, but that task was too long for me.",
                 "actions": actions,
@@ -383,10 +410,12 @@ class Agent:
         except Cancelled:
             # barge-in: a newer utterance took over. Return quietly — no
             # speak, no error line: the new turn is already announcing itself.
+            get_convo().route("cancelled (barge-in)", _now() - clocks["wake"], actions)
             return {"spoken": "", "actions": actions, "route": "cancelled"}
         except OllamaError as e:
             spoken = "My brain is not answering right now. Is Ollama running?"
             self.speak_cb(spoken)
+            get_convo().err(f"OllamaError: {e}")
             self._log_latency("error", clocks, actions, False,
                                extra={"error": str(e)[:120]})
             return {"spoken": spoken, "actions": actions, "error": str(e)}
@@ -416,7 +445,7 @@ class Agent:
 
     def look_at_screen(self, question: str) -> dict:
         """The model-facing tool: screenshot + vision -> TEXT description."""
-        shot = self.registry.dispatch(self.ctx, "screenshot", {})
+        shot = self._dispatch("screenshot", {})
         if not shot.get("ok"):
             return shot
         b64 = self.ctx.state.get("last_screenshot", "")

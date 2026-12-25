@@ -240,3 +240,22 @@ KDE Plasma it is built in.
 
 With those five things I can usually pinpoint the tier, the model, and the
 tool that failed without guessing.
+
+## 10. conversation.txt — the full transcript (v7)
+
+Everything the cat hears, thinks, runs and says is now logged to
+`conversation.txt` in the directory you started dexiwa from, one line per
+event, and the previously invisible events also show in the terminal:
+
+- `[you] (heard) ...` / `[you] (typed) ...` — what the cat received
+  (heard = microphone, typed = terminal; PART lines are the live partials)
+- `[tool] name(args) -> ok/FAIL: outcome` — every command it executed
+- `[route] lane ms, tools=...` — which lane answered and how long
+- `[err] ...` — anything that failed
+- CAT (what was spoken), BRAIN (the model's raw reply), MIC (echo-guard
+  mutes), CONFIRM (y/n answers), AMBI (idle behaviors) are file-only.
+
+When something misbehaves, close dexiwa and send the last session from
+`conversation.txt` (from `=== dexiwa session` to `=== session closed`) —
+that single block answers "was it the mic, the model, or the hands?"
+without any guesswork. The file is gitignored; delete it any time.

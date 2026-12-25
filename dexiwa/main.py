@@ -19,6 +19,7 @@ import sys
 from .agent import Agent
 from .cat import has_display
 from .config import get_config
+from .convo import get_convo, init_convo
 from .memory import Memory
 from .ollama_client import OllamaClient, OllamaError
 from .perception.vision import VisionLoop
@@ -50,7 +51,13 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     register_shell_tools(registry)
     memory = Memory(cfg.memory_path)
     tts = None  # piper invoked by the caller-provided speak pipeline
-    confirm = confirm or (lambda question: input(f"\n[confirm] {question} [y/N] ").strip().lower() == "y")
+
+    def _default_confirm(question: str) -> bool:
+        answer = input(f"\n[confirm] {question} [y/N] ").strip().lower() == "y"
+        get_convo().confirm(question, answer)
+        return answer
+
+    confirm = confirm or _default_confirm
     agent = Agent(cfg, client, registry, memory, tts, vision, confirm,
                   speak_cb=speak_cb, status_cb=status_cb)
     agent.set_backend(detect_backend())
@@ -78,6 +85,7 @@ def speak_pipeline(cfg, blocking: bool = False):
     plays (plus ECHO_TAIL_S after) the mic stays muted, then the previous
     state is restored."""
     from .speech import ECHO_TAIL_S, PIPER_VOICE, PiperTTS, ensure_piper_voice, pick_player
+    from .convo import get_convo
 
     def _progress(key, done, total):
         if total:
@@ -121,6 +129,7 @@ def speak_pipeline(cfg, blocking: bool = False):
         was_muted = bool(mic.muted) if mic is not None else None
         if mic is not None and not mic.muted:
             mic.muted = True
+            get_convo().mic("muted (echo guard) while the cat talks")
         try:
             try:
                 subprocess.Popen([player, path]).wait()
@@ -132,6 +141,7 @@ def speak_pipeline(cfg, blocking: bool = False):
             # a user-initiated mute survives; otherwise hearing resumes
             if mic is not None and not was_muted:
                 mic.muted = False
+                get_convo().mic("unmuted after playback")
 
     def speak(text: str):
         res = tts.speak(text)
@@ -239,7 +249,9 @@ def run_terminal(agent) -> int:
             agent.reset()
             print("history cleared")
             continue
+        get_convo().you(line, "typed")
         res = agent.handle(line)
+        get_convo().cat(res["spoken"])
         print(f"dexiwa> {res['spoken']}")
 
 
@@ -249,6 +261,15 @@ def main(argv=None) -> int:
     if "--check" in argv:
         return run_check(cfg)
     headless = "--headless" in argv or not has_display()
+    # v7: the conversation log — everything the cat hears/thinks/does/says,
+    # to conversation.txt in the current directory AND (for the previously
+    # invisible events) the terminal.
+    convo = init_convo(cfg)
+    convo.sys(
+        f"dexiwa starting: backend={detect_backend()} brain={cfg.brain_model} "
+        f"mic={'off' if '--no-mic' in argv else 'on'} "
+        f"headless={headless}"
+    )
     speak = speak_pipeline(cfg)
 
     def status(msg: str):

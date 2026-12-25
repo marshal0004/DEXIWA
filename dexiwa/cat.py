@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .ambient import AMBIENT_STATES, AMBIENT_PLAY_S, BehaviorScheduler, StrollScheduler
+from .convo import get_convo
 from .island import IslandModel
 
 ASSETS_DIR = Path(__file__).parent / "assets" / "cat"
@@ -579,6 +580,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             state = self.behaviors.tick(now)
             if state is None:
                 return
+            get_convo().ambient(state)
             try:
                 self.set_state(state)
             except KeyError:
@@ -857,6 +859,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
         def speak(text):
             events.put(("say", text))
+            get_convo().cat(text)
             if _audio_speak is not None:
                 _audio_speak(text)
 
@@ -878,7 +881,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
         busy = threading.Lock()
 
-        def on_text(text: str):
+        def on_text(text: str, source: str = "heard"):
             """User said/typed something.
 
             Live failure 2026-12-25: the old code dropped EVERY new input
@@ -889,10 +892,15 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             - anything else BARGES IN: the in-flight turn is cancelled
               (Agent.cancel(), epoch pattern) and the new input takes over
               — the Freefall/Opensky/DeskDive barge-in pattern.
+
+            v7: every input lands in conversation.txt with its SOURCE
+            (heard = microphone, typed = terminal) — the mic-vs-keyboard
+            distinction is exactly what the 16-thinking mystery needs.
             """
             text = (text or "").strip()
             if not text:
                 return
+            get_convo().you(text, source)
             events.put(("heard", text))  # island: you see what was heard, always
             # instant lane: zero model calls — never blocked by a busy brain
             if agent.grammar.match(text) is not None and not busy.locked():
@@ -933,6 +941,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                     # LIVE transcript: the island shows what was heard so
                     # far while the user is still talking (divemakeup
                     # LiveBar.SetHeard pattern - "newest 18 words")
+                    get_convo().partial(text)
                     events.put(("partial", text))
 
                 def _on_progress(key, done, total):
@@ -949,9 +958,11 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 mic_started = mic is not None and mic.start()
             except Exception as e:
                 print(f"[mic] unavailable: {e}")
+                get_convo().err(f"mic unavailable: {e}")
         win.mic = mic
         if mic_started:
             print("[mic] listening — just talk to the cat")
+            get_convo().mic("listening")
             # v6 echo guard: the piper playback mutes the mic while the cat
             # talks (speak.set_mic) — without it the mic hears the cat's own
             # voice and whisper hallucinates foreign replies to it. _audio_speak
@@ -974,9 +985,11 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                     except (EOFError, KeyboardInterrupt):
                         return
                     if line:
-                        on_text(line)
+                        on_text(line, "typed")
 
             threading.Thread(target=_stdin_loop, daemon=True).start()
             print("[input] terminal ready — type to the cat any time")
 
-    return app.exec()
+    rc = app.exec()
+    get_convo().sys("session closed")
+    return rc
