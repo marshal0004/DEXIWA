@@ -6,7 +6,20 @@ sherpa-onnx/sounddevice, make_listener must return None gracefully — the
 cat falls back to terminal input and nothing crashes. The localdive stack
 itself is exercised on the real machine; what these tests pin is the
 dexiwa-side facade contract cat.py depends on.
+
+v6 fix: these tests used to pass ONLY on machines that genuinely lack
+sherpa-onnx/sounddevice (CI/headless). On a live box — any machine the cat
+can actually hear on — make_listener built a REAL listener, the
+`assert lis is None` went red (2/342 on the live Arch box, 2026-12-25),
+and the listener hot-mic'd the room during the test run (the whisper
+decode warnings in the captured stderr were real room audio). The autouse
+fixture below simulates the missing stack on every machine, so the
+contract is pinned everywhere and the suite never touches the real mic.
 """
+
+import sys
+
+import pytest
 
 from dexiwa.perception.mic import MicListener, make_listener
 
@@ -17,8 +30,21 @@ class FakeCfg:
 
 
 class TestMakeListenerWithoutVoiceStack:
+    @pytest.fixture(autouse=True)
+    def _simulate_missing_voice_stack(self, monkeypatch):
+        # None in sys.modules makes `import sherpa_onnx` / `import
+        # sounddevice` raise ImportError (CPython's standard "import
+        # halted; None in sys.modules" trick). Evicting dexiwa.voice.*
+        # forces the lazy imports inside make_listener to re-run and hit
+        # that wall, exactly like a headless box. monkeypatch restores
+        # everything after the test.
+        for name in ("sherpa_onnx", "sounddevice"):
+            monkeypatch.setitem(sys.modules, name, None)
+        for name in [n for n in list(sys.modules) if n.startswith("dexiwa.voice")]:
+            monkeypatch.delitem(sys.modules, name, raising=False)
+
     def test_returns_none_gracefully_when_sherpa_missing(self, capsys):
-        # headless test box: sherpa-onnx/sounddevice are not installed
+        # simulated headless box: sherpa-onnx/sounddevice are missing
         lis = make_listener(FakeCfg(), lambda t: None)
         assert lis is None  # None means "use terminal input", never a raise
 
