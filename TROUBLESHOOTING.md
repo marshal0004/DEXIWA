@@ -150,10 +150,31 @@ tools (home-dir only), or run the command yourself.
 - TTS: `piper` must be installed or `python3 -m piper_tts` importable;
   otherwise the cat falls back to printing to the terminal (by design).
 
-## 7b. ydotoold on Arch: "Unit ydotool.service does not exist"
+## 7b. The eyes and the hands on Wayland (v6)
 
-Recent Arch packages ship the daemon binary `ydotoold` **without** a systemd
-unit. Set it up once:
+On Wayland the cat NEEDS two system packages it cannot work without:
+
+```bash
+sudo pacman -S grim ydotool
+```
+
+- `grim` — compositor screenshots. Without it the cat is BLIND on Wayland:
+  the old mss grab sees only XWayland and returns a black frame (the
+  "the screen is completely blank" live failure). Verify:
+  `grim /tmp/t.png && ls -la /tmp/t.png`.
+
+- `ydotool` — keyboard/mouse INTO native Wayland apps (Firefox and every
+  GNOME app). XTEST reaches XWayland windows only; ydotool injects through
+  uinput at kernel level and lands in every window. It needs its daemon
+  (the socket lands at `$XDG_RUNTIME_DIR/.ydotool_socket`, ydotool's own
+  default):
+
+```bash
+systemctl --user enable --now ydotoold
+```
+
+If your package has no `ydotoold` unit (Arch once shipped none), set it up
+by hand once:
 
 ```bash
 # 1. uinput permission (one time)
@@ -167,9 +188,11 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ydotoold &          # or make your own systemd unit for autostart
 ```
 
-Verify: `pgrep ydotoold` shows a PID, and DEXIWA mouse/keyboard tools work
-on Wayland. Without the daemon, `ydotool` fails with a socket error — the
-cat's `click`/`type`/`move mouse` tools will report failure.
+Verify: `pgrep ydotoold` shows a PID, `ls $XDG_RUNTIME_DIR/.ydotool_socket`
+exists, and `python -m dexiwa.main --check` prints
+`[ok] actuator live via ydotool`. Without the daemon, `ydotool` fails with
+a socket error — the cat's `click`/`type`/`move mouse` tools will report
+failure.
 
 ## 8. The tests (sanity of the install)
 

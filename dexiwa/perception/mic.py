@@ -59,7 +59,16 @@ def make_listener(
     stt_key = legacy.get(stt_key.lower(), stt_key) if stt_key.lower() in legacy else stt_key
     if not stt_key.startswith("stt-"):
         stt_key = DEFAULT_STT
-    language = str(getattr(cfg, "stt_language", "") or "")
+    language = str(getattr(cfg, "stt_language", "") or "").strip()
+    # v6: "" (auto-detect) is remapped to "en". Live failure 2026-12-25:
+    # whisper language auto-detect on noise/short bursts produced Korean and
+    # Indonesian hallucinations, and the brain answered in that language.
+    # Pinning to English kills the cross-language replies; multilingual
+    # users set stt_language to "auto" explicitly (or a specific code).
+    if language == "":
+        language = "en"
+        print("[mic] stt_language not set — pinning to 'en' (set 'auto' in "
+              "config.json for language auto-detection)")
 
     try:
         if progress is not None:

@@ -30,6 +30,11 @@ VAD_ENERGY = 0.02
 VAD_HANGOVER_MS = 600
 # ms of speech needed before a segment opens.
 VAD_MIN_SPEECH_MS = 80
+# v6 echo guard: seconds the mic stays muted after the cat's audio finished
+# playing, so the room's tail and the speaker's decay don't open a sentence
+# (without AEC the mic hears the cat itself — live failure 2026-12-25:
+# Korean/Indonesian hallucinated replies to the cat's own meows).
+ECHO_TAIL_S = 0.3
 
 
 class TranscriberUnavailable(Exception):

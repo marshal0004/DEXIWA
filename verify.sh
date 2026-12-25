@@ -13,6 +13,21 @@ python3 -m pyflakes dexiwa/ || { echo "LINT FAILED"; exit 1; }
 echo "== 2. unit tests (headless, offline) =="
 python3 -m pytest tests/ -q || { echo "TESTS FAILED"; exit 1; }
 
+echo "== 2b. Wayland eyes/hands (v6) =="
+command -v grim >/dev/null && echo "[ok] grim (compositor screenshots)" \
+    || echo "[!!] grim MISSING — on Wayland the cat is BLIND (sudo pacman -S grim)"
+if command -v ydotool >/dev/null; then
+    if pgrep -x ydotoold >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/.ydotool_socket" ]; then
+        echo "[ok] ydotool + daemon (keyboard/mouse into native Wayland apps)"
+    else
+        echo "[!!] ydotool installed but ydotoold NOT running —"
+        echo "     run: systemctl --user enable --now ydotoold"
+    fi
+else
+    echo "[!!] ydotool MISSING — typing into native Wayland apps will fail"
+    echo "     run: sudo pacman -S ydotool && systemctl --user enable --now ydotoold"
+fi
+
 echo "== 3. environment self-check =="
 python3 -m dexiwa.main --check || echo "(check reported missing tools — look at the lines above)"
 

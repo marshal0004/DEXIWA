@@ -848,6 +848,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
     signal.signal(signal.SIGINT, lambda *_: app.quit())
 
+    _audio_speak = None  # the original piper pipeline (agent-aware wiring below)
     if agent is not None:
         events = win.events
         # speak(text) may run on a worker thread: bubble via the event queue
@@ -951,6 +952,15 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         win.mic = mic
         if mic_started:
             print("[mic] listening — just talk to the cat")
+            # v6 echo guard: the piper playback mutes the mic while the cat
+            # talks (speak.set_mic) — without it the mic hears the cat's own
+            # voice and whisper hallucinates foreign replies to it. _audio_speak
+            # is the ORIGINAL pipeline closure (agent.speak_cb was rewrapped).
+            if _audio_speak is not None and hasattr(_audio_speak, "set_mic"):
+                try:
+                    _audio_speak.set_mic(mic)
+                except Exception:
+                    pass
 
         # Terminal input ALWAYS runs alongside the mic when stdin is a tty
         # (root cause of the dead session in the 2026-12-24 log: the mic

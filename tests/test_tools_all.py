@@ -128,6 +128,18 @@ class TestRegistry:
         assert res["ok"] is False and "ZeroDivision" in res["error"]
 
 
+
+
+def _no_platform(monkeypatch):
+    """Pin the platform layer off so the subprocess fallbacks are what runs,
+    whether or not this box has a display (v6 test hygiene)."""
+    from dexiwa import platform as pf
+
+    monkeypatch.setattr(pf, "_ACTUATOR", None)
+    monkeypatch.setattr(pf, "_SCREEN", None)
+    monkeypatch.setattr(pf, "_WINDOWS", None)
+
+
 class TestDesktopTools:
     def test_open_app_not_found(self):
         r = make_registry()
@@ -150,33 +162,38 @@ class TestDesktopTools:
         assert res["app"] == "firepaw"
         assert runner.calls[-1][0] == "/usr/bin/firepaw"
 
-    def test_click_x11_builds_xdotool(self):
+    def test_click_x11_builds_xdotool(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         runner = FakeRunner()
         r.dispatch(make_ctx(runner=runner), "click", {"x": 100, "y": 200})
         assert runner.calls[0] == ["xdotool", "mousemove", "100", "200"]
         assert runner.calls[1] == ["xdotool", "click", "1"]
 
-    def test_click_wayland_builds_ydotool(self):
+    def test_click_wayland_builds_ydotool(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         runner = FakeRunner()
         r.dispatch(make_ctx(runner=runner, backend="wayland"), "click", {"x": 5, "y": 6})
         assert runner.calls[0] == ["ydotool", "mousemove", "--absolute", "-x", "5", "-y", "6"]
         assert runner.calls[1] == ["ydotool", "click", "0xC0"]
 
-    def test_click_right_button(self):
+    def test_click_right_button(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         runner = FakeRunner()
         r.dispatch(make_ctx(runner=runner), "click", {"x": 1, "y": 1, "button": "right"})
         assert runner.calls[1] == ["xdotool", "click", "3"]
 
-    def test_type_text_x11(self):
+    def test_type_text_x11(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         runner = FakeRunner()
         res = r.dispatch(make_ctx(runner=runner), "type_text", {"text": "hello"})
         assert res["ok"] and runner.calls[-1][:3] == ["xdotool", "type", "--"]
 
-    def test_press_key_wayland_known_combo(self):
+    def test_press_key_wayland_known_combo(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         runner = FakeRunner()
         res = r.dispatch(
@@ -185,14 +202,16 @@ class TestDesktopTools:
         assert res["ok"]
         assert runner.calls[-1][:2] == ["ydotool", "key"]
 
-    def test_press_key_wayland_unknown_refused(self):
+    def test_press_key_wayland_unknown_refused(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         res = r.dispatch(
             make_ctx(backend="wayland"), "press_key", {"combo": "ctrl+shift+t"}
         )
         assert not res["ok"] and "unsupported" in res["error"]
 
-    def test_list_windows_parses_wmctrl(self):
+    def test_list_windows_parses_wmctrl(self, monkeypatch):
+        _no_platform(monkeypatch)
         r = make_registry()
         out = "0x04a00003  0  1234  0  100  1920  50  hostname  Terminal — bash\n"
         runner = FakeRunner(results={("wmctrl", "-l", "-p", "-G"): (0, out, "")})
@@ -209,10 +228,16 @@ class TestDesktopTools:
         assert res["ok"]
         assert runner.calls[-1][4] == "0,0,0,800,600"
 
-    def test_screenshot_wayland_uses_grim(self):
+    def test_screenshot_wayland_uses_grim(self, monkeypatch):
+        # platform capture disabled (as on a box with no usable screen
+        # layer): the subprocess cascade must run, grim first (v6 keeps
+        # this path as the fallback when the compositor tools are missing)
+        from dexiwa import platform as _pf
+
+        monkeypatch.setattr(_pf, "_SCREEN", None)
         r = make_registry()
         runner = FakeRunner()
-        res = r.dispatch(make_ctx(runner=runner, backend="wayland"), "screenshot", {})
+        r.dispatch(make_ctx(runner=runner, backend="wayland"), "screenshot", {})
         assert runner.calls[0][0] == "grim"
 
 

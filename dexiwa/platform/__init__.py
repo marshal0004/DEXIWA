@@ -18,31 +18,52 @@ back to subprocess tools.
 
 from __future__ import annotations
 
+import os
+
 try:  # actuator needs only the stdlib at import time (pynput/Xlib are lazy)
     from .actuator import PynputActuator, make_actuator
 except ImportError:  # pragma: no cover - exotic installs without stdlib-only path
     PynputActuator = None  # type: ignore[assignment]
     make_actuator = lambda: None  # type: ignore[misc]
 try:
-    from .screen import MSSScreen, downscale, png_base64
+    from .screen import (
+        BLANK_STDDEV,
+        MSSScreen,
+        WaylandScreen,
+        downscale,
+        is_blank,
+        png_base64,
+    )
 except ImportError:  # pillow missing (voice-only install)
+    BLANK_STDDEV = None  # type: ignore[assignment]
     MSSScreen = None  # type: ignore[assignment]
+    WaylandScreen = None  # type: ignore[assignment]
     downscale = None  # type: ignore[assignment]
+    is_blank = None  # type: ignore[assignment]
     png_base64 = None  # type: ignore[assignment]
 try:
     from .windows import Window, X11Windows
 except ImportError:  # python-xlib missing (headless test boxes)
     Window = None  # type: ignore[assignment]
     X11Windows = None  # type: ignore[assignment]
+try:
+    from .wayland_input import YdotoolBackend, ydotool_available
+except ImportError:  # stdlib-only installs
+    YdotoolBackend = None  # type: ignore[assignment]
+    ydotool_available = lambda *a, **k: False  # type: ignore[misc]
 
 __all__ = [
     "PynputActuator",
     "make_actuator",
     "MSSScreen",
+    "WaylandScreen",
+    "is_blank",
     "downscale",
     "png_base64",
     "Window",
     "X11Windows",
+    "YdotoolBackend",
+    "ydotool_available",
 ]
 
 
@@ -55,14 +76,33 @@ def actuator():
 
 
 def screen():
-    """Lazy singleton for the mss screenshot capture; None when unusable."""
+    """Lazy singleton for the screenshot capture; None when unusable.
+
+    Wayland session: the compositor tools (grim/gnome-screenshot/spectacle)
+    see native Wayland windows; mss would grab the XWayland root and go
+    black (live failure 2026-12-25: "the screen is completely blank").
+    X11 session: mss as before. WaylandScreen keeps the mss grab as its own
+    last resort and skips it when the frame is blank.
+    """
     global _SCREEN
     if _SCREEN is _UNSET:
         try:
-            _SCREEN = MSSScreen()
+            if os.environ.get("WAYLAND_DISPLAY") and WaylandScreen is not None:
+                _SCREEN = WaylandScreen(
+                    mss_fallback=_new_mss_screen,
+                )
+            else:
+                _SCREEN = MSSScreen()
         except Exception:
             _SCREEN = None
     return _SCREEN
+
+
+def _new_mss_screen():
+    try:
+        return MSSScreen()
+    except Exception:
+        return None
 
 
 def windows():

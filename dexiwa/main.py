@@ -69,8 +69,15 @@ def speak_pipeline(cfg, blocking: bool = False):
     auto-download voices — live failure "Unable to find voice", the cat
     never talked). The voice lands in ~/.cache/dexiwa/models/piper with
     SHA-256 verification, 63 MB one-time; failures degrade to terminal
-    print with a clear reason instead of silence."""
-    from .speech import PIPER_VOICE, PiperTTS, ensure_piper_voice, pick_player
+    print with a clear reason instead of silence.
+
+    2026-12-25 v6: ECHO GUARD. Without AEC the microphone hears the cat's
+    own voice; silero VAD opens a sentence on it and whisper hallucinates
+    (live failure: Korean/Indonesian replies the cat gave to its own
+    sounds). speak.set_mic(mic) wires the live listener in; while audio
+    plays (plus ECHO_TAIL_S after) the mic stays muted, then the previous
+    state is restored."""
+    from .speech import ECHO_TAIL_S, PIPER_VOICE, PiperTTS, ensure_piper_voice, pick_player
 
     def _progress(key, done, total):
         if total:
@@ -100,13 +107,31 @@ def speak_pipeline(cfg, blocking: bool = False):
     if player is None:
         print("[voice] no audio player found (aplay/paplay/pw-play/ffplay)")
 
+    mic_box = {"mic": None}
+
+    def _set_mic(mic) -> None:
+        """Wire the live mic in so playback can mute it (echo guard)."""
+        mic_box["mic"] = mic
+
     def _play(path: str):
         import subprocess
+        import time as _t
 
+        mic = mic_box["mic"]
+        was_muted = bool(mic.muted) if mic is not None else None
+        if mic is not None and not mic.muted:
+            mic.muted = True
         try:
-            subprocess.Popen([player, path]).wait()
-        except Exception:
-            pass
+            try:
+                subprocess.Popen([player, path]).wait()
+            except Exception:
+                pass
+            if ECHO_TAIL_S > 0:
+                _t.sleep(ECHO_TAIL_S)
+        finally:
+            # a user-initiated mute survives; otherwise hearing resumes
+            if mic is not None and not was_muted:
+                mic.muted = False
 
     def speak(text: str):
         res = tts.speak(text)
@@ -120,6 +145,7 @@ def speak_pipeline(cfg, blocking: bool = False):
 
             threading.Thread(target=_play, args=(res["path"],), daemon=True).start()
 
+    speak.set_mic = _set_mic  # type: ignore[attr-defined]
     return speak
 
 
@@ -163,8 +189,9 @@ def run_check(cfg) -> int:
         ("python-xlib", "in-process X11 input/windows (pip package)"),
         ("pynput", "in-process input backend (pip package)"),
         ("mss", "fast screenshots (pip package)"),
+        ("grim", "compositor screenshots on Wayland (Hyprland/sway)"),
+        ("ydotool", "keyboard/mouse into native Wayland apps (needs ydotoold)"),
         ("scrot", "screenshots fallback (X11)"),
-        ("grim", "screenshots fallback (Wayland)"),
         ("aplay/paplay/pw-play/ffplay", "audio playback for the voice"),
     ]:
         if tool in ("sherpa-onnx", "sounddevice", "python-xlib", "pynput", "mss"):
@@ -184,13 +211,16 @@ def run_check(cfg) -> int:
     backend = detect_backend()
     print(f"[info] session backend: {backend}")
     if backend == "wayland":
-        print("[info] Wayland: in-process control needs XWayland (DISPLAY set); "
-              "otherwise wtype/ydotoold fallbacks apply (see README)")
+        print("[info] Wayland: the eyes need grim, the hands need ydotool:")
+        print("       sudo pacman -S grim ydotool && systemctl --user enable --now ydotoold")
     from . import platform
-    if platform.actuator() is not None:
-        print("[ok] XTEST actuator live (in-process input control)")
-    if platform.screen() is not None:
-        print("[ok] mss capture live (in-process screenshots)")
+    act = platform.actuator() if platform is not None else None
+    if act is not None:
+        name = getattr(getattr(act, "backend", None), "name", "xtest")
+        print(f"[ok] actuator live via {name} (in-process input control)")
+    scr = platform.screen() if platform is not None else None
+    if scr is not None:
+        print(f"[ok] capture live via {type(scr).__name__} (in-process screenshots)")
     print("== done ==")
     return 0 if ok else 1
 

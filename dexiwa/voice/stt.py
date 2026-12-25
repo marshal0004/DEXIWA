@@ -20,6 +20,19 @@ SAMPLE_RATE = 16_000
 PARTIAL_INTERVAL = 0.6
 log = logging.getLogger(__name__)
 
+#: Per-stream decode caps, set on EVERY stream before decode_stream.
+#: sherpa-onnx 2.x defaults (6 tokens/s, 224 context) cap a growing partial
+#: at 3 tokens for 0.61 s of audio and spam the warning the user saw live:
+#: "decode stopped at the token limit (3 tokens for 0.61 s of audio,
+#: max_tokens_per_second=6, max_context_tokens=224) ... text may be
+#: truncated". 10 tokens/s covers normal speech (~3-4 tokens/s decoded)
+#: with margin for fast talkers, and stays LOW on purpose: noise that slips
+#: past the VAD must not turn into a long hallucination. -1 lets the
+#: decoder use the whole model context (it clamps internally to
+#: n_text_ctx - initial_tokens - 1).
+MAX_TOKENS_PER_SECOND = 10
+MAX_CONTEXT_TOKENS = -1
+
 # Exact 99 language codes built into OpenAI Whisper tiny/base (sherpa-onnx calls
 # SHERPA_ONNX_EXIT(-1) on the first decode if given any code outside this table).
 WHISPER_LANGUAGES: frozenset[str] = frozenset(
@@ -151,11 +164,31 @@ class SherpaSTT:
             return ""
         try:
             stream = self._recognizer.create_stream()  # type: ignore[attr-defined]
+            _apply_decode_caps(stream)
             stream.accept_waveform(sample_rate, samples)
             self._recognizer.decode_stream(stream)  # type: ignore[attr-defined]
             return str(getattr(stream.result, "text", "") or "").strip()
         except Exception as exc:
             raise STTError(f"transcription failed: {exc}") from exc
+
+
+def _apply_decode_caps(stream: object) -> None:
+    """Set the per-stream decode caps (sherpa-onnx OfflineStream.set_option).
+
+    has_option/set_option exist on sherpa-onnx 2.x OfflineStream; on older
+    builds without them this is a no-op (the defaults then apply).
+    """
+    set_option = getattr(stream, "set_option", None)
+    if set_option is None:
+        return
+    for key, value in (
+        ("max_tokens_per_second", MAX_TOKENS_PER_SECOND),
+        ("max_context_tokens", MAX_CONTEXT_TOKENS),
+    ):
+        try:
+            set_option(key, str(value))
+        except Exception:
+            log.debug("stream option %s not supported", key, exc_info=True)
 
 
 class _WholeUtterance:

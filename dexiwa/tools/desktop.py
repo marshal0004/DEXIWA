@@ -230,7 +230,7 @@ def click(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.click(args["x"], args["y"], button=button)
-            return {"ok": True, "x": args["x"], "y": args["y"], "button": button, "via": "xtest"}
+            return {"ok": True, "x": args["x"], "y": args["y"], "button": button, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
         except Exception as e:
             return {"ok": False, "error": f"click failed: {e}"}
     xd_button = XD_RIGHT if button == "right" else XD_LEFT
@@ -249,7 +249,7 @@ def double_click(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.double_click(args["x"], args["y"])
-            return {"ok": True, "x": args["x"], "y": args["y"], "via": "xtest"}
+            return {"ok": True, "x": args["x"], "y": args["y"], "via": getattr(getattr(act, "backend", None), "name", "xtest")}
         except Exception as e:
             return {"ok": False, "error": f"double click failed: {e}"}
     pos = {"x": args["x"], "y": args["y"]}
@@ -271,7 +271,7 @@ def drag(ctx: ToolContext, args: dict) -> dict:
         try:
             act.drag((args["x1"], args["y1"]), (args["x2"], args["y2"]))
             return {"ok": True, "from": [args["x1"], args["y1"]],
-                    "to": [args["x2"], args["y2"]], "via": "xtest"}
+                    "to": [args["x2"], args["y2"]], "via": getattr(getattr(act, "backend", None), "name", "xtest")}
         except Exception as e:
             return {"ok": False, "error": f"drag failed: {e}"}
     return {"ok": False, "error": "drag needs the XTEST platform layer (X11 required)"}
@@ -292,7 +292,7 @@ def type_text(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.type_text(text)
-            return {"ok": True, "typed_chars": len(text), "via": "xtest"}
+            return {"ok": True, "typed_chars": len(text), "via": getattr(getattr(act, "backend", None), "name", "xtest")}
         except Exception as e:
             return {"ok": False, "error": f"type failed: {e}"}
     if ctx.backend == "wayland":
@@ -366,7 +366,7 @@ def press_key(ctx: ToolContext, args: dict) -> dict:
             # localdive _names: "ctrl+l", "alt f4" and ["ctrl","shift","t"]
             # all normalize through KEY_NAMES before XTEST.
             act.press_keys([combo])
-            return {"ok": True, "combo": combo, "via": "xtest"}
+            return {"ok": True, "combo": combo, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
         except Exception as e:
             return {"ok": False, "error": f"key combo failed: {e}"}
     if ctx.backend == "wayland":
@@ -412,7 +412,7 @@ def scroll(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.scroll(direction, abs(amount))
-            return {"ok": True, "scrolled": abs(amount), "direction": direction, "via": "xtest"}
+            return {"ok": True, "scrolled": abs(amount), "direction": direction, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
         except Exception as e:
             return {"ok": False, "error": f"scroll failed: {e}"}
     if ctx.backend == "wayland":
@@ -493,7 +493,7 @@ def _shot_from_platform(ctx: ToolContext) -> dict | None:
     ctx.state["last_screenshot"] = jpeg_b64
     ctx.state["last_screenshot_bytes"] = nbytes
     ctx.state["last_shot"] = shot  # grounding needs origin/scale + full-res
-    return {"ok": True, "method": "mss", "jpeg_bytes": nbytes,
+    return {"ok": True, "method": type(scr).__name__, "jpeg_bytes": nbytes,
             "note": "image stored (downscaled); use look_at_screen or look_and_click next"}
 
 

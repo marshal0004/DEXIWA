@@ -18,7 +18,9 @@ from __future__ import annotations
 import base64
 import math
 import os
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from io import BytesIO
@@ -29,6 +31,43 @@ from PIL import Image
 from .interfaces import Shot
 
 _STANDARD_DPI = 96.0
+
+#: Luma standard deviation under this = a blank (black) frame. Real desktops
+#: have text edges, window borders and color variety; an XWayland root with
+#: no mapped X clients grabs as pure black. Live failure 2026-12-25: the cat
+#: described the screen as "completely blank/black" because mss on Wayland
+#: grabbed a black frame and the vision loop trusted it.
+BLANK_STDDEV = 0.5
+
+
+def is_blank(image: Image.Image, threshold: float = BLANK_STDDEV) -> bool:
+    """True when the picture carries no information (all-black / all-white).
+
+    A cheap, allocation-free probe: sample the 8-bit luma of every 4th pixel
+    and take the standard deviation. A locked screen, a sleeping display or a
+    compositor grab that failed all read near-constant.
+    """
+    if image.width < 2 or image.height < 2:
+        return True
+    small = image.convert("L")
+    step = max(1, (small.width * small.height) // 4096)
+    data = small.tobytes()
+    stride = small.width
+    count = 0
+    total = 0.0
+    total2 = 0.0
+    for y in range(0, small.height, 2):
+        row = y * stride
+        for x in range(0, small.width, step):
+            v = data[row + x]
+            count += 1
+            total += v
+            total2 += v * v
+    if count < 16:
+        return True
+    mean = total / count
+    variance = total2 / count - mean * mean
+    return math.sqrt(max(0.0, variance)) < threshold
 
 
 def downscale(image: Image.Image, max_side: int = 1280) -> tuple[Image.Image, float]:
@@ -65,6 +104,125 @@ def jpeg_base64(image: Image.Image, quality: int = 85, max_bytes: int = 256 * 10
         size = (max(1, rgb.width * 3 // 4), max(1, rgb.height * 3 // 4))
         rgb = rgb.resize(size, Image.Resampling.TRIANGLE)
     return base64.b64encode(data).decode("ascii"), len(data)
+
+
+def _run_capture(argv: list[str], timeout: float = 8.0) -> tuple[int, str, str]:
+    try:
+        done = subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout, check=False
+        )
+        return done.returncode, done.stdout, done.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]}: timed out after {timeout}s"
+    except OSError as exc:
+        return 127, "", f"{argv[0]}: {exc}"
+
+
+#: Wayland compositor capture cascade, in the order opensky documents for the
+#: three Linux desktops (docs/linux.md): grim on wlroots (sway, Hyprland —
+#: the user's compositor), gnome-screenshot on GNOME, spectacle -b -n on KDE.
+#: Each tool writes the whole compositor output (all outputs composited for
+#: grim), which is exactly the coordinate space ydotool mousemove --absolute
+#: and wtype address, so the Shot contract is origin=(0,0), scale=1.0.
+WAYLAND_TOOLS: tuple[tuple[str, Callable[[str], list[str]]], ...] = (
+    ("grim", lambda path: ["grim", path]),
+    ("gnome-screenshot", lambda path: ["gnome-screenshot", "-f", path]),
+    ("spectacle", lambda path: ["spectacle", "-b", "-n", "-o", path]),
+)
+
+
+class WaylandScreen:
+    """Screenshot capture through the compositor's own tools.
+
+    mss under XWayland cannot see native Wayland windows (it grabs the
+    XWayland root — often a black frame), so on a Wayland session the capture
+    MUST go through the compositor. This is the same route every reference
+    project takes (opensky docs/linux.md: GNOME on Wayland via the portal's
+    tools; the Steelman dexter client uses the xdg-desktop-portal ScreenCast
+    path). grim/spectacle/gnome-screenshot are the shell-level equivalents
+    with no portal permission dance and no D-Bus response waiting.
+
+    Contract: identical to MSSScreen — capture()/capture_at() return a Shot
+    with origin=(0, 0), scale=1.0 (compositor coordinates, the same space
+    ydotool injects into), monitor always 1 (the whole compositor layout).
+    """
+
+    def __init__(
+        self,
+        runner: Callable[[list[str], float], tuple[int, str, str]] | None = None,
+        which: Callable[[str], str | None] | None = None,
+        mss_fallback: Callable[[], "MSSScreen | None"] | None = None,
+    ) -> None:
+        self._runner = runner or _run_capture
+        self._which = which or shutil.which
+        self._mss_fallback = mss_fallback
+        self._method: str | None = None  # first tool that produced a frame
+
+    def _available(self) -> list[tuple[str, Callable[[str], list[str]]]]:
+        return [
+            (name, build)
+            for name, build in WAYLAND_TOOLS
+            if self._which(name) is not None
+        ]
+
+    def capture(self, monitor: int | None = None) -> Shot:
+        return self._capture()
+
+    def capture_at(self, place: tuple[int, int]) -> Shot:
+        return self._capture()
+
+    def monitor_at(self, place: tuple[int, int]) -> int | None:
+        return 1
+
+    def _capture(self) -> Shot:
+        ordered = self._available()
+        if self._method:
+            ordered = [t for t in ordered if t[0] == self._method] + [
+                t for t in ordered if t[0] != self._method
+            ]
+        errors: list[str] = []
+        for name, build in ordered:
+            fd, path = tempfile.mkstemp(suffix=".png", prefix="dexiwa-shot-")
+            os.close(fd)
+            try:
+                code, out, err = self._runner(build(path), 10.0)
+                if code == 0 and os.path.exists(path) and os.path.getsize(path) > 0:
+                    try:
+                        image = Image.open(path)
+                        image.load()
+                    except Exception:
+                        errors.append(f"{name}: unreadable PNG")
+                        continue
+                    image = image.convert("RGB")
+                    self._method = name
+                    return Shot(
+                        image=image, monitor=1, origin=(0, 0), scale=1.0,
+                        display_scale=_env_display_scale() or 1.0,
+                    )
+                errors.append(f"{name}: {(err or out).strip()[:60]} or exit {code}")
+            finally:
+                with suppress(OSError):
+                    os.unlink(path)
+        # last resort: the XWayland grab (X clients only) is still better than
+        # nothing when no compositor tool is installed
+        if self._mss_fallback is not None:
+            mss = self._mss_fallback()
+            if mss is not None:
+                try:
+                    shot = mss.capture()
+                except Exception as exc:
+                    errors.append(f"mss: {exc}")
+                    shot = None
+                if shot is not None and not is_blank(shot.image):
+                    self._method = "mss"
+                    return shot
+                if shot is not None:
+                    errors.append("mss: blank frame")
+        raise RuntimeError(
+            "no Wayland capture worked — tried: " + "; ".join(errors or ["nothing installed"])
+            + ". Install one of: grim (Hyprland/sway), gnome-screenshot (GNOME),"
+            " spectacle (KDE)"
+        )
 
 
 def _cursor_position() -> tuple[int, int]:

@@ -17,6 +17,7 @@ Proven behavior this carries (all from the reference repos):
 from __future__ import annotations
 
 import atexit
+import os
 import re
 import sys
 import time
@@ -26,6 +27,7 @@ from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from .wayland_input import YdotoolBackend
     from .x11_input import X11Keyboard
 
 #: Pauses in seconds. Some apps miss a press that is over at once.
@@ -312,6 +314,13 @@ class PynputActuator:
 
     def type_text(self, text: str) -> None:
         lines = text.replace("\r\n", "\n").replace("\r", "\n")
+        whole = getattr(self.backend, "type_string", None)
+        if callable(whole):
+            # ydotool types the whole string in one client invocation
+            self._check()
+            whole(lines)
+            self.last_input = time.monotonic()
+            return
         for count, character in enumerate(lines, start=1):
             self._check()
             if character in _TYPED_KEYS:
@@ -380,13 +389,38 @@ class PynputActuator:
             self._sleep(_SCROLL_S)
 
 
+def _wayland_uinput_backend() -> "YdotoolBackend | None":  # noqa: F821
+    """The uinput backend for Wayland sessions, or None when unusable.
+
+    Live failure 2026-12-25: XTEST reaches only XWayland windows, so clicks
+    and typing vanished into native Wayland apps (Firefox). ydotool's uinput
+    device injects at kernel level and lands in every window.
+    """
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    try:
+        from .wayland_input import YdotoolBackend, ydotool_available
+
+        if ydotool_available():
+            return YdotoolBackend()
+    except Exception:
+        return None
+    return None
+
+
 def make_actuator() -> "PynputActuator | None":
     """Build the real actuator, or None on a machine without input control.
 
-    None means: no X display (headless test box, pure Wayland) or pynput
-    missing — the desktop tools then fall back to their subprocess paths.
+    None means: no X display (headless test box, pure Wayland without
+    ydotool) or pynput missing — the desktop tools then fall back to their
+    subprocess paths. On a Wayland session with the ydotoold socket up, the
+    backend is ydotool (uinput) instead of XTEST so native Wayland windows
+    receive clicks and keys.
     """
     try:
+        wayland = _wayland_uinput_backend()
+        if wayland is not None:
+            return PynputActuator(backend=wayland)
         return PynputActuator()
     except Exception:
         return None

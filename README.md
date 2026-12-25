@@ -67,8 +67,11 @@ user text ─► 1. instant grammar  ─ (~1ms, zero model calls)
   `fast_path` (default on; grammar alone is safe with no decision model).
 
 ### Wayland users
-`ydotool` needs its daemon: `sudo systemctl enable --now ydotool` (or run
-`ydotoold`), because it drives a uinput virtual device. X11 works out of the
+The cat's eyes and hands on Wayland (v6): `sudo pacman -S grim ydotool`, then
+`systemctl --user enable --now ydotoold` — the daemon behind ydotool's uinput
+device. Without grim the cat is blind (mss sees only XWayland → black frame);
+without the daemon, typing into native Wayland apps (Firefox & co.) does
+nothing, because XTEST reaches XWayland windows only. X11 works out of the
 box with xdotool/wmctrl/scrot.
 
 ## Run
