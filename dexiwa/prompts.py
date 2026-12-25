@@ -73,8 +73,12 @@ def final_answer(text: str) -> str:
         answer_chunks = chunks[last_delib + 1 :]
         if not answer_chunks:
             # deliberation ran to the end (ran out of tokens): the answer
-            # never arrived; fall back to the deliberation tail
-            out = chunks[-1][-_MAX_ANSWER_CHARS:]
+            # never arrived. NEVER speak the deliberation tail (live failure
+            # 2026-12-25: "[dexiwa says] Yes, that's one sentence. The meow
+            # is part of the sentence..." — the model's meta-commentary was
+            # spoken as the reply). Return "": the agent substitutes its own
+            # short fallback ("meow?") instead of leaking thoughts.
+            out = ""
         else:
             out = " ".join(answer_chunks)
     return re.sub(r"\s+", " ", out).strip()
@@ -93,7 +97,15 @@ def tool_rules(tools: list[str]) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(tools: list[str]) -> str:
+def system_prompt(tools: list[str], no_think: bool = True) -> str:
+    """Personality + tool rules.
+
+    no_think=True appends qwen3's soft switch "/no_think" (belt AND
+    suspenders with the API-level think:false): live evidence 2026-12-25
+    shows some Ollama/model builds ignore `think:false` and still emit
+    chain-of-thought; the in-prompt switch suppresses it on those builds
+    and is stripped by the template on builds that already honor think.
+    """
     return (
         "You are DEXIWA, a playful purple AI cat living on the user's Linux PC. "
         "You control this computer: open and manage apps, click, type, scroll, "
@@ -101,8 +113,11 @@ def system_prompt(tools: list[str]) -> str:
         "You speak briefly and warmly, like a smart cat, and you meow sometimes. "
         "You have no internet services and no cloud AI: everything runs locally "
         "with a small model, so keep replies short (max 2 sentences unless asked). "
-        "Never invent tool results. If a tool fails, say what failed, briefly.\n\n"
+        "Never invent tool results. If a tool fails, say what failed, briefly. "
+        "Reply in the SAME language the user used (Arabic, English, Hindi, "
+        "Hinglish, or any other) — never switch to English unasked.\n\n"
         + tool_rules(tools)
+        + ("\n/no_think" if no_think else "")
     )
 
 

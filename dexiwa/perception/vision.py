@@ -45,14 +45,20 @@ class VisionLoop:
         self.eyes = vision_model
 
     def look(self, b64_png: str, question: str) -> dict:
+        hybrid = self.brain == self.eyes  # qwen3.5:4b chat+VLM: same weights
         try:
-            self.client.unload(self.brain)  # free VRAM (ignore result: best-effort)
+            if not hybrid:
+                self.client.unload(self.brain)  # free VRAM (ignore result: best-effort)
             msg = self.client.chat(
                 self.eyes,
                 [{"role": "user", "content": look_prompt(question)}],
                 think=False,
-                keep_alive=0,  # let the eyes expire immediately; brain reloads next
+                keep_alive="30m" if hybrid else 0,
+                # hybrid: the ONE model stays resident — no swap, no reload.
+                # distinct eyes (moondream era): expire immediately, brain
+                # reloads on its next call.
                 images=[b64_png],
+                options=({"num_predict": 300} if hybrid else None),
             )
             desc = strip_thinking(str(msg.get("content", "")))
             desc = re.sub(r"\s+", " ", desc).strip()

@@ -68,8 +68,16 @@ _CHITCHAT_WORDS = {
     "bye", "goodbye", "see",                                    # bye
     "meow", "purr", "prr",                                      # cat sounds
     "there",                                                    # hey there
+    # Arabic smalltalk (live log 2026-12-25: "حلو" woke the 4B brain for
+    # minutes because the vocabulary was English-only). Transliterations
+    # AND the Arabic script forms both pass; the chitchat prompt tells the
+    # model to reply in the user's language.
+    "salam", "assalam", "marhaba", "mar7aba", "ahlan", "sahlan",
+    "shukran", "shukran!", "shukran,", "tamam", "yalla", "habibi",
+    "حلو", "عسلامة", "صباح", "مساء", "شكراً", "شكرا", "تمام", "هلا",
+    "مرحبا", "اهلا", "سلام", "أهلا", "كيفك", "كيف", "الحال", "حبيبي",
 }
-_CHITCHAT_NAMES = {"dex", "dexiwa", "buddy", "pal", "cat", "kitty", "dude"}
+_CHITCHAT_NAMES = {"dex", "dexiwa", "buddy", "pal", "cat", "kitty", "dude", "يا"}
 # a passing text must contain at least one of these cores (else "you you"
 # would pass on vocabulary alone)
 _CHITCHAT_CORES = {
@@ -77,6 +85,9 @@ _CHITCHAT_CORES = {
     "thanks", "thx", "ty", "thank", "bye", "goodbye",
     "how are you", "how's it going", "what's up", "whats up",
     "good morning", "good afternoon", "good evening", "good night", "see you",
+    # Arabic cores
+    "salam", "marhaba", "mar7aba", "ahlan", "shukran", "tamam", "yalla",
+    "حلو", "هلا", "مرحبا", "اهلا", "أهلا", "سلام", "شكرا", "تمام", "كيفك",
 }
 _CHITCHAT_MAX_WORDS = 6
 
@@ -103,7 +114,9 @@ def is_chitchat(text: str) -> bool:
 _CHITCHAT_PROMPT = (
     "You are DEXIWA, a playful purple AI cat on the user's Linux PC. "
     "Reply to this greeting or smalltalk with ONE very short warm sentence "
-    "(you sometimes meow). No reasoning, no preamble, just the reply.\n"
+    "(you sometimes meow), IN THE SAME LANGUAGE THE USER USED (Arabic, "
+    "English, Hindi, or any other — never switch language unasked). "
+    "No reasoning, no preamble, just the reply.\n"
     "User says: {text}"
 )
 

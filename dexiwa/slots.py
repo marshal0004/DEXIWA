@@ -41,13 +41,22 @@ class SlotManager:
         self.resident: set[str] = set()
 
     def ensure(self, lanes) -> dict:
-        """Load at most a legal 2-lane pair; unload the rest. Never raises."""
+        """Load at most a legal 2-lane pair; unload the rest. Never raises.
+
+        Hybrid-model rule (2026-12-25 swap): when brain_model == vision_model
+        (qwen3.5:4b chat+VLM), the 'llm' and 'vision' lanes are the SAME
+        weights — {decision, llm, vision} is a legal 2-MODEL set, not three,
+        and must not be refused. Distinct models keep the old 2-slot policy.
+        """
         wanted = {str(l).strip() for l in lanes if str(l).strip() in _LANES}
-        if len(wanted) > 2:
+        models = {self.models[l] for l in wanted}
+        if len(models) > 2:
             # Fail safe: refuse to run three models; unload everything.
             self._unload_all()
             return {"ok": False, "error": "too_many_lanes"}
-        to_unload = [self.models[l] for l in _LANES if l not in wanted]
+        to_unload = {self.models[l] for l in _LANES if l not in wanted}
+        # never unload a model that another wanted lane still needs
+        to_unload -= models
         errors = []
         for model in to_unload:
             try:

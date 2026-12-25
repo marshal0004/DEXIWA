@@ -90,7 +90,7 @@ def _make_agent():
             return {"content": ""}
 
         def stream_chat(self, model, messages, tools=None, think=None,
-                        keep_alive="30m", on_text=None):
+                        keep_alive="30m", on_text=None, options=None):
             self.stream_calls += 1
             deltas = [
                 'Okay, the user said "hello." I need to respond warmly.',

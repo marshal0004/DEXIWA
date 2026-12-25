@@ -29,6 +29,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .ambient import AMBIENT_STATES, AMBIENT_PLAY_S, BehaviorScheduler, StrollScheduler
+from .island import IslandModel
+
 ASSETS_DIR = Path(__file__).parent / "assets" / "cat"
 
 
@@ -324,6 +327,28 @@ def draw_bubble(p, window_width: int, text: str):
     p.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), shown)
 
 
+def draw_island(p, w: int, h: int, lines: list[str]):
+    """Paint the top-bar status island (what you said / what the cat is
+    doing). Module-level so tests can call it headlessly, like draw_bubble.
+
+    Contract (tests/test_live_fixes3.py): never raises for 0-2 lines, any
+    text; uses only the verified 3-argument drawText overload."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor, QFont, QPen
+
+    p.setBrush(QColor(40, 30, 70, 225))
+    p.setPen(QPen(QColor(120, 95, 200), 1))
+    p.drawRoundedRect(0, 0, w, h, h // 2, h // 2)
+    p.setPen(QPen(QColor(240, 238, 255)))
+    p.setFont(QFont("Sans-serif", 9))
+    y = 14
+    for line in lines[:2]:
+        p.drawText(20, y, w - 40, 24,
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+                   line)
+        y += 26
+
+
 def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     """The real-Dexter overlay window. Needs a display; returns Qt exit code.
 
@@ -361,22 +386,51 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self._last_frame_time = 0.0
             self._qt_frames: dict[tuple, QImage] = {}
 
+            # Dexter's idle life (2026-12-25 port): ambient behaviors,
+            # posture sit/sleep, and strolls across the screen.
+            self.behaviors = BehaviorScheduler()
+            self.strolls = StrollScheduler()
+            self._ambient_until = 0.0
+            self._stroll_move_works = None  # None=unprobed; False=Wayland no-op
+            self._stroll_last_x = None
+            # the status island model (pure; rendered by StatusIsland below)
+            self.island = IslandModel()
+
             self.events: queue.Queue = queue.Queue()
             self.timer = QTimer(self)
             self.timer.timeout.connect(self._tick)
             self.timer.start(40)
+            self._pending_after = None  # loop-clip to play once a once-clip ends
 
         # ---- agent hooks ----
         def say(self, text: str):
             self.bubble_text = text
             self.bubble_until = time.time() + max(4, min(14, 0.05 * len(text)))
             self.set_state("speaking")
+            self.island.update("speaking", time.time(), reply=text)
+            self.behaviors.note_activity(time.time())
 
         def listening(self, on: bool):
             self.set_state("listening_in" if on else "listening_out")
+            if on:
+                self.island.update("listening", time.time())
+                self.behaviors.note_busy(time.time())
+            else:
+                self.island.update("idle", time.time())
 
         def thinking(self, on: bool):
             self.set_state("thinking_in" if on else "thinking_out")
+            if on:
+                self.island.update("thinking", time.time())
+                self.behaviors.note_busy(time.time())
+            else:
+                self.island.update("idle", time.time())
+                self.behaviors.note_activity(time.time())
+
+        def acting(self):
+            """A tool is running right now (instant/decision lane hit)."""
+            self.island.update("acting", time.time())
+            self.behaviors.note_busy(time.time())
 
         def set_state(self, state: str):
             try:
@@ -396,20 +450,100 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                         self.listening(val)
                     elif kind == "thinking":
                         self.thinking(val)
+                    elif kind == "acting":
+                        self.acting()
+                    elif kind == "heard":
+                        # the user said something: show it in the island
+                        # IMMEDIATELY (Freefall/Opensky pattern: you see
+                        # what was heard before any model runs)
+                        self.island.update("listening", time.time(), heard=val)
+                        self.behaviors.note_busy(time.time())
             except queue.Empty:
                 pass
 
-        # ---- animation ----
+        # ---- animation + ambient life ----
         def _tick(self):
             self._drain_events()
             now = time.monotonic()
+            busy = self.island.lane in ("listening", "thinking", "acting", "speaking")
+            # strolls: only while not busy and enabled (X11 can actually
+            # move the window; on Wayland self-move is a no-op — probe once)
+            if getattr(cfg, "stroll_enabled", True) and not busy:
+                self._stroll_step(now)
             interval = 1.0 / max(1, self.player.fps())
             if now - self._last_frame_time >= interval:
                 self._last_frame_time = now
                 self.player.tick()
                 if self.player.done:
                     self.set_state("idle")
+                    # a once-clip just ended: play its follow-up loop
+                    # (sit-down -> sit-idle, sleep-down -> asleep-idle)
+                    if getattr(self, "_pending_after", None) is not None:
+                        apply_after = self._pending_after
+                        self._pending_after = None
+                        apply_after()
+                if (getattr(cfg, "ambient_enabled", True) and not busy
+                        and now >= self._ambient_until):
+                    self._ambient_step(now)
                 self.update()
+
+        def _ambient_step(self, now: float):
+            """Dexter's idle behaviors: coffee/reading/phone/glasses/sit/sleep."""
+            state = self.behaviors.tick(now)
+            if state is None:
+                return
+            try:
+                self.set_state(state)
+            except KeyError:
+                return
+            if state in AMBIENT_STATES:
+                self._ambient_until = now + AMBIENT_PLAY_S
+            elif state == "sit_down":
+                # sit-idle loops after the once clip
+                self._ambient_until = now + 4.0
+                self._after_ambient("sit_idle")
+            elif state == "sleep_down":
+                self._ambient_until = now + 4.0
+                self._after_ambient("sleep")
+
+        def _after_ambient(self, state: str):
+            """Queue the follow-up loop clip after a once-clip finishes."""
+            def _apply():
+                try:
+                    self.set_state(state)
+                except KeyError:
+                    pass
+            # reuse the frame timer: check every tick until the once-clip is done
+            self._pending_after = _apply
+
+        def _stroll_step(self, now: float):
+            """Move the window toward the stroll target; animate walking."""
+            screen = self.screen() or QApplication.instance().primaryScreen()
+            if screen is None:
+                return
+            g = screen.availableGeometry()
+            new_x, event = self.strolls.step(now, self.x(), g.width(), self.width())
+            if not event:
+                return
+            if event in ("left", "right"):
+                if self._stroll_move_works is None:
+                    # probe: does self.move() actually work here (X11 yes,
+                    # Wayland no-op)? One move + compare settles it.
+                    self.move(new_x, self.y())
+                    self._stroll_move_works = (self.x() == new_x)
+                    self._stroll_last_x = self.x()
+                elif self._stroll_move_works:
+                    self.move(new_x, self.y())
+                if self._stroll_move_works:
+                    self.set_state("walk_left" if event == "left" else "walk_right")
+                else:
+                    # Wayland: can't self-move; walk in place briefly, then stop
+                    self.set_state("walk_left" if event == "left" else "walk_right")
+                    self.strolls.pause(now)
+                    self._stroll_last_x = self.x()
+            elif event == "arrived":
+                self.set_state("idle")
+            self._stroll_last_x = self.x()
 
         def _qt_frame(self, sprite: str, idx: int) -> QImage:
             key = (sprite, idx)
@@ -437,6 +571,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self._press_global = None
             self._press_t = time.monotonic()
             self._dragged = False
+            self.behaviors.note_activity(time.monotonic())
             try:
                 self.windowHandle().startSystemMove()
             except Exception:
@@ -466,6 +601,8 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self._drag = None
             if kind == "drag":
                 self.set_state("idle")
+                # manual placement: stay put for a while (dexter's rule)
+                self.strolls.pause(time.monotonic())
                 return
             # plain click = pet the cat
             state, line = pet_reaction(
@@ -514,9 +651,65 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         def _draw_bubble(self, p: QPainter):
             draw_bubble(p, self.width(), self.bubble_text)
 
+    class StatusIsland(QWidget):
+        """The top-bar island: shows what you said + what the cat is doing.
+
+        Pattern ported from Freefall (pill + transcript bubble), Opensky
+        (bar #words), Dive Makeup (LiveBar) and DeskDive (HUD partial):
+        the user ALWAYS sees the heard text and the live lane, so a slow
+        model reads as "thinking", not "dead". Pure logic lives in
+        dexiwa.island.IslandModel; this class only renders snapshot()."""
+
+        def __init__(self, model: IslandModel):
+            super().__init__()
+            self.model = model
+            self.setWindowTitle("DEXIWA island")
+            self.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowStaysOnTopHint
+                | Qt.WindowType.Tool
+            )
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+            self.resize(420, 56)
+            self._timer = QTimer(self)
+            self._timer.timeout.connect(self._refresh)
+            self._timer.start(200)
+
+        def _refresh(self):
+            snap = self.model.snapshot(time.time())
+            if snap["visible"]:
+                self._lines = snap["lines"]
+                # park top-center of the primary screen
+                screen = QApplication.instance().primaryScreen()
+                if screen is not None:
+                    g = screen.availableGeometry()
+                    self.move(g.center().x() - self.width() // 2, g.top() + 8)
+                if not self.isVisible():
+                    self.show()
+            elif self.isVisible():
+                self.hide()
+            self.update()
+
+        def paintEvent(self, _):
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            draw_island(p, self.width(), self.height(),
+                        getattr(self, "_lines", []))
+
     app = QApplication.instance() or QApplication([])
     win = CatWindow()
     win.show()
+
+    # the status island: what you said + what the cat is doing, always visible
+    island_win = None
+    if cfg is None or getattr(cfg, "island_enabled", True):
+        try:
+            island_win = StatusIsland(win.island)
+            island_win.show()
+        except Exception as e:  # the island must never kill the cat
+            print(f"[info] status island unavailable: {e}")
+            island_win = None
 
     # tray: the real cat still as the icon
     icon_pixmap = QPixmap(str(ASSETS_DIR / "cat-still.png"))
@@ -548,19 +741,54 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
         agent.speak_cb = speak
 
-        # status lines (lane transitions) bubble to the terminal; the cat's
-        # own "thinking" bubble state is already driven by the events queue.
-        agent.status_cb = lambda msg: print(f"\r{msg}", flush=True)
+        # status lines (lane transitions) go to the terminal AND the island;
+        # token-level echo is gone (agent.py no longer emits it — live
+        # failure 2026-12-25: per-token prints flooded the terminal).
+        def status(msg: str):
+            print(f"\r{msg}", flush=True)
+            lane = ("listening" if "listen" in msg.lower() else
+                    "thinking" if "brain" in msg.lower() or "fast" in msg.lower() else
+                    "acting" if "instant" in msg.lower() or "decision" in msg.lower() else None)
+            if lane is not None:
+                events.put(("acting" if lane == "acting" else
+                            ("listening" if lane == "listening" else "thinking"), True))
+
+        agent.status_cb = status
 
         busy = threading.Lock()
 
-        def on_text(text):
+        def on_text(text: str):
+            """User said/typed something.
+
+            Live failure 2026-12-25: the old code dropped EVERY new input
+            with "one thing at a time, boss" while a (multi-minute) brain
+            call held the lock. New contract:
+            - the heard text is shown in the island IMMEDIATELY, always;
+            - instant grammar commands (no model involved) NEVER wait;
+            - anything else BARGES IN: the in-flight turn is cancelled
+              (Agent.cancel(), epoch pattern) and the new input takes over
+              — the Freefall/Opensky/DeskDive barge-in pattern.
+            """
             text = (text or "").strip()
             if not text:
                 return
-            if not busy.acquire(blocking=False):
-                speak("one thing at a time, boss")
+            events.put(("heard", text))  # island: you see what was heard, always
+            # instant lane: zero model calls — never blocked by a busy brain
+            if agent.grammar.match(text) is not None and not busy.locked():
+                events.put(("acting", True))
+                try:
+                    agent.handle(text)
+                finally:
+                    events.put(("thinking", False))
                 return
+            if busy.locked():
+                agent.cancel()  # epoch bump: the running turn unwinds quietly
+                events.put(("say", "one sec — switching to that, boss"))
+                if not busy.acquire(timeout=15):
+                    speak("still busy, boss — try again in a moment")
+                    return
+            else:
+                busy.acquire()
             events.put(("listening", False))
             events.put(("thinking", True))
             try:

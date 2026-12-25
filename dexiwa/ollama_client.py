@@ -90,10 +90,11 @@ class OllamaClient:
         self,
         model: str,
         messages: list[dict],
-        tools: list[dict] | None = None,
+        tools: list[list[dict] | dict] | None = None,
         think: bool | str | None = None,
         keep_alive: str = "30m",
         on_text: Callable[[str], None] | None = None,
+        options: dict | None = None,
     ):
         """Stream a chat call; return the final assembled `message` dict.
 
@@ -117,6 +118,10 @@ class OllamaClient:
             body["tools"] = tools
         if think is not None:
             body["think"] = think
+        if options:
+            # e.g. {"num_predict": 300}: hard generation cap so a CPU box can
+            # never burn minutes on one runaway reply (live failure 2026-12-25)
+            body["options"] = options
         if self.stream_request is None:
             data = self.request(f"{self.base}/api/chat", {**body, "stream": False})
             msg = data.get("message")
@@ -162,10 +167,13 @@ class OllamaClient:
         think: bool | str | None = None,
         keep_alive: str = "30m",
         images: list[str] | None = None,
+        options: dict | None = None,
     ) -> dict:
         """Return the assistant `message` object of a non-streaming chat call.
 
         `images` (base64 PNGs) are attached to the LAST user message.
+        `options` (e.g. {"num_predict": N}) is passed through to Ollama's
+        per-request options; None omits the field entirely.
         """
         msgs = [dict(m) for m in messages]
         if images:
@@ -182,6 +190,8 @@ class OllamaClient:
             body["tools"] = tools
         if think is not None:
             body["think"] = think
+        if options:
+            body["options"] = options
         data = self.request(f"{self.base}/api/chat", body)
         msg = data.get("message")
         if not isinstance(msg, dict):

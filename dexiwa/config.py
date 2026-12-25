@@ -40,23 +40,32 @@ def _ollama_url_from_env(env: dict) -> str:
 @dataclass
 class Config:
     ollama_url: str = "http://127.0.0.1:11434"
-    brain_model: str = "qwen3:4b"          # big brain (tool reasoning)
-    vision_model: str = "moondream:latest"    # eyes (note the :latest tag)
+    # qwen3.5:4b is the 2026-12-25 swap the user asked for: ONE hybrid model
+    # with chat + VLM in the same weights, replacing the qwen3:4b (brain) +
+    # moondream (eyes) pair. One model resident = no VRAM swap, no reload
+    # latency, and screenshots go through the same /api/chat call.
+    brain_model: str = "qwen3.5:4b"         # big brain (chat + tools + VLM)
+    vision_model: str = "qwen3.5:4b"        # eyes (same hybrid weights)
+    num_predict: int = 300          # hard generation cap: no more minute-long CoT
     stt_model: str = "small"          # faster-whisper model size
     stt_compute: str = "int8"          # faster-whisper compute type
     tts_voice: str = ""                # piper voice name or .onnx path; "" = auto
     data_dir: str = ""
     think_for_actions: bool = False   # DEPRECATED, ignored: brain ALWAYS runs think=False
+    no_think_tag: bool = True         # append "/no_think" to the system prompt (soft switch)
     max_tool_rounds: int = 8           # hard cap on think->act cycles per turn
     max_history_turns: int = 6        # short-term window; small prompts re-eval faster on CPU
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
     fps: int = 10                     # cat animation rate
-    field_vision_swap: bool = True     # unload brain before loading vision model
+    field_vision_swap: bool = True     # unload brain before loading vision model (distinct models only)
     decision_model: str = "qwen3.5:0.8b"      # small fast router; "" = disabled
     decision_threshold: float = 0.75   # confidence needed to act without the big LLM
     fast_path: bool = True             # instant grammar + decision routing layer
-    brain_keep_alive: str = "5m"      # brain hold time; smaller = RAM freed sooner
+    brain_keep_alive: str = "30m"     # ONE resident hybrid model: keep it warm (was 5m for the swap era)
     decision_keep_alive: str = "30m"  # router is tiny (1.2GB): keep WARM - no cold reload between queries
+    ambient_enabled: bool = True       # idle behaviors: coffee/reading/phone/glasses + sit/sleep (Dexter port)
+    stroll_enabled: bool = True        # the cat walks across the screen on its own (X11; auto-detected)
+    island_enabled: bool = True        # top-bar status island: shows what you said + what the cat is doing
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

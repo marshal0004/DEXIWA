@@ -56,7 +56,22 @@ _SENTENCE_SPLIT_RE = _re.compile(
 from .prompts import _DELIBERATION_RX  # noqa: E402  (single source of truth)
 
 
+class Cancelled(Exception):
+    """Raised inside a running turn when a newer utterance takes over.
+
+    Barge-in pattern from Freefall/Opensky/DeskDive: new user input cancels
+    the in-flight brain generation instead of being dropped (live failure
+    2026-12-25: "one thing at a time, boss" for every command while a
+    multi-minute CoT generation held the busy lock).
+    """
+
+
 class Agent:
+    # class-level defaults: partially-constructed agents (test harnesses
+    # using __new__) still have working cancellation state
+    _epoch = 0
+    _turn_epoch = 0
+
     def __init__(
         self,
         cfg,
@@ -85,6 +100,10 @@ class Agent:
         # streaming state: early first-sentence speech during generation
         self._stream_buf = ""
         self._stream_spoke = False
+        # cancellation epoch: bump to cancel the in-flight turn (barge-in).
+        # A running turn captures the epoch at start; any mismatch inside
+        # streaming/tool rounds raises Cancelled and unwinds quietly.
+        self._epoch = 0
         # Fast layer (M1-M4): grammar -> decision router -> 2-slot manager.
         # All injectable/stubbable; disabled when cfg.fast_path is False or
         # no decision model is configured (plain brain path, v0.1 behavior).
@@ -126,14 +145,25 @@ class Agent:
     def set_backend(self, backend: str):
         self.ctx.backend = backend
 
+    def cancel(self) -> None:
+        """Cancel the in-flight turn (if any). Never raises; idempotent."""
+        self._epoch += 1
+
+    def _check_cancelled(self):
+        if self._epoch != self._turn_epoch:
+            raise Cancelled()
+
     def _chat(self):
         """One streamed brain call. think=False is a HARD RULE, not a config
         option: the 4B brain on a CPU laptop must never burn 30-40s on a
         thinking block (live failure 2026-12-24). Streaming + early first-
         sentence speech is the jiwa/Freefall pattern: the cat starts talking
-        while generation is still running."""
+        while generation is still running. num_predict caps generation so a
+        runaway reply can never take minutes (live failure 2026-12-25)."""
         msgs = (
-            [{"role": "system", "content": system_prompt(self.registry.tool_names())}]
+            [{"role": "system", "content": system_prompt(
+                self.registry.tool_names(),
+                no_think=bool(getattr(self.cfg, "no_think_tag", True)))}]
             + self.history[-self.cfg.max_history_turns :]
         )
         # reset per-call streaming state (one early sentence per generation)
@@ -147,6 +177,8 @@ class Agent:
             think=False,
             keep_alive=getattr(self.cfg, "brain_keep_alive", "5m"),
             on_text=self._on_brain_token,
+            options=({"num_predict": int(self.cfg.num_predict)}
+                     if getattr(self.cfg, "num_predict", 0) else None),
         )
 
     def _on_brain_token(self, delta: str):
@@ -159,8 +191,13 @@ class Agent:
         deliberation as plain content ("Okay, the user said ..."), and the
         first sentence of THAT was spoken as the answer. Gate: hold speech
         while the candidate sentence reads like deliberation. If CoT never
-        terminates by stream end, final_answer() handles the completion."""
-        self.status_cb(f"[brain] {delta}")
+        terminates by stream end, final_answer() handles the completion.
+
+        2026-12-25 (b): token echo removed. status_cb fired PER TOKEN, which
+        flooded the terminal with the model's entire reasoning (the giant
+        "[brain] Okay, the user said..." dump in the live log) and cost a
+        print per token. status_cb now only carries lane transitions."""
+        self._check_cancelled()
         self._stream_buf += delta
         if self._stream_spoke:
             return
@@ -181,6 +218,7 @@ class Agent:
     def handle(self, text: str) -> dict:
         actions: list[str] = []
         clocks = {"wake": _now()}
+        self._turn_epoch = self._epoch
         try:
             # -- Layer 0: instant grammar, zero model calls --
             hit = self.grammar.match(text)
@@ -232,6 +270,7 @@ class Agent:
             self._add_user(text)
             for _round in range(self.cfg.max_tool_rounds):
                 reply = self._chat()
+                self._check_cancelled()
                 if _round == 0:
                     clocks["model_first"] = _now()
                 self.history.append(reply)
@@ -282,6 +321,10 @@ class Agent:
                 "actions": actions,
                 "route": "llm",
             }
+        except Cancelled:
+            # barge-in: a newer utterance took over. Return quietly — no
+            # speak, no error line: the new turn is already announcing itself.
+            return {"spoken": "", "actions": actions, "route": "cancelled"}
         except OllamaError as e:
             spoken = "My brain is not answering right now. Is Ollama running?"
             self.speak_cb(spoken)

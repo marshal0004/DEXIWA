@@ -403,7 +403,7 @@ class TestAgentFastPath:
             cfg_extra={"fast_path": False},
         )
         agent.handle("tell me about cats")
-        assert any("[brain]" in s and "qwen3:4b" in s for s in statuses), statuses
+        assert any("[brain]" in s and "qwen3.5:4b" in s for s in statuses), statuses
 
     def test_decision_lane_announces_router_model(self):
         agent, spoken, statuses = make_agent(
@@ -460,11 +460,16 @@ class TestAgentFastPath:
         )
         agent.handle("what is the meaning of life")
         brain_calls = [b for b in agent.request_log.bodies
-                       if b.get("model") == "qwen3:4b"]
+                       if b.get("model") == "qwen3.5:4b"]
         assert brain_calls, "no brain call recorded"
         for b in brain_calls:
             assert b.get("think") is False, b
-            assert b.get("keep_alive") == "5m", b  # RAM freed 25min sooner
+            # 2026-12-25: ONE hybrid model is resident (chat+VLM), so it
+            # stays warm 30m — no swap, no reload latency (was 5m in the
+            # two-model swap era)
+            assert b.get("keep_alive") == "30m", b
+            # generation cap always sent: no runaway CoT on CPU
+            assert b.get("options", {}).get("num_predict") == 300, b
 
     def test_brain_think_false_on_every_tool_round(self):
         # a tool-calling turn must also be think=False on EVERY round
@@ -476,7 +481,7 @@ class TestAgentFastPath:
         )
         agent.handle("tell me the volume")
         brain_calls = [b for b in agent.request_log.bodies
-                       if b.get("model") == "qwen3:4b"]
+                       if b.get("model") == "qwen3.5:4b"]
         assert len(brain_calls) >= 2
         for b in brain_calls:
             assert b.get("think") is False, b
