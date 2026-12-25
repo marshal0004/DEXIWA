@@ -7,20 +7,76 @@ Contract (spec, checked by tests/test_prompts.py):
 - action_prompt(user_text) returns the user text verbatim, unchanged.
 - strip_thinking(text) removes reasoning blocks (terminated or not) and
   collapses leftover whitespace, so TTS never reads thoughts aloud.
+- final_answer(text) ALSO removes qwen3-style UNTAGGED chain-of-thought
+  (think=False still emits CoT as plain content — live failure 2026-12-25:
+  "[brain] Okay, the user said..." was spoken in full). qwen3's answer
+  follows its CoT after a paragraph break; deliberation prose (which talks
+  ABOUT the reply) is dropped, the answer after it is kept.
 """
 
 from __future__ import annotations
 
 import re
 
-THINK_RE = re.compile(re.escape("<think>") + r".*?" + re.escape("</think>"), re.DOTALL)
-THINK_OPEN_RE = re.compile(re.escape("<think>") + r".*$", re.DOTALL)  # unterminated
+THINK_RE = re.compile(re.escape("<think" + ">") + r".*?" + re.escape("</think" + ">"), re.DOTALL)
+THINK_OPEN_RE = re.compile(re.escape("<think" + ">") + r".*$", re.DOTALL)  # unterminated
 
 
 def strip_thinking(text: str) -> str:
     """Remove reasoning blocks so TTS never reads thoughts aloud."""
     out = THINK_RE.sub(" ", text)
     out = THINK_OPEN_RE.sub("", out)  # model ran out of tokens mid-thought
+    return re.sub(r"\s+", " ", out).strip()
+
+
+# A spoken cat reply is never longer than this; longer trailing chunks are
+# still CoT, not the answer.
+_MAX_ANSWER_CHARS = 400
+
+# Deliberation prose markers — qwen3's untagged CoT talks ABOUT the reply
+# instead of being the reply (observed live 2026-12-25: "Okay, the user
+# said ... So the reply should be ...").
+_DELIBERATION_RX = re.compile(
+    r"\b(the user (said|wants|is)|the reply (should|is)|i need to|i should|"
+    r"let me|as dexiwa|so the answer|i will|first, |wait, |maybe )",
+    re.IGNORECASE,
+)
+
+
+def final_answer(text: str) -> str:
+    """Extract the user-facing answer from a reply that may contain
+    untagged chain-of-thought (qwen3 with think=False writes "Okay, the
+    user said ... So the reply should be X." then a paragraph break, then
+    the actual answer).
+
+    Spec: remove think-tag blocks, split into paragraphs on blank lines,
+    find the LAST paragraph that reads like deliberation (talks ABOUT the
+    reply); the answer is everything AFTER it. No deliberation paragraph
+    -> the whole text IS the answer (unchanged apart from tag removal and
+    whitespace collapse). Never raises; "" -> "".
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    # strip tagged thinking WITHOUT collapsing newlines (paragraph breaks
+    # carry the CoT/answer boundary)
+    raw = THINK_RE.sub(" ", raw)
+    raw = THINK_OPEN_RE.sub("", raw)
+    chunks = [c for c in re.split(r"\n\s*\n", raw) if c.strip()]
+    last_delib = -1
+    for i, c in enumerate(chunks):
+        if _DELIBERATION_RX.search(c):
+            last_delib = i
+    if last_delib == -1:
+        out = " ".join(chunks) if chunks else raw
+    else:
+        answer_chunks = chunks[last_delib + 1 :]
+        if not answer_chunks:
+            # deliberation ran to the end (ran out of tokens): the answer
+            # never arrived; fall back to the deliberation tail
+            out = chunks[-1][-_MAX_ANSWER_CHARS:]
+        else:
+            out = " ".join(answer_chunks)
     return re.sub(r"\s+", " ", out).strip()
 
 

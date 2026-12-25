@@ -32,7 +32,12 @@ from __future__ import annotations
 
 from .ollama_client import OllamaClient, OllamaError
 from .perception.vision import VisionLoop
-from .prompts import strip_thinking, system_prompt
+from .prompts import (
+    THINK_RE,
+    final_answer,
+    strip_thinking,
+    system_prompt,
+)
 from .tools.registry import Registry, ToolContext
 
 from .fastpath import FastGrammar, spoken_for
@@ -43,6 +48,12 @@ import re as _re
 
 # first complete sentence in a streamed reply (ends . ! ? or ?!)
 _SENTENCE_RE = _re.compile(r"[^.!?]*[.!?](?:\?!)?" )
+# CoT terminators in a streamed reply: think tags or paragraph breaks
+_SENTENCE_SPLIT_RE = _re.compile(
+    r"</think[^>]*>|\n\s*\n",
+)
+# deliberation prose markers (shared spec with prompts.final_answer)
+from .prompts import _DELIBERATION_RX  # noqa: E402  (single source of truth)
 
 
 class Agent:
@@ -128,6 +139,7 @@ class Agent:
         # reset per-call streaming state (one early sentence per generation)
         self._stream_buf = ""
         self._stream_spoke = False
+        self._stream_first_sentence = ""
         return self.client.stream_chat(
             self.cfg.brain_model,
             msgs,
@@ -141,15 +153,30 @@ class Agent:
         """Called per streamed token: caption it, and speak the FIRST
         complete sentence the moment it exists — while the model is still
         writing the rest. Tool-call replies never stream text, so this
-        only fires on real prose."""
+        only fires on real prose.
+
+        LIVE 2026-12-25 failure: with think=False, qwen3 still emits its
+        deliberation as plain content ("Okay, the user said ..."), and the
+        first sentence of THAT was spoken as the answer. Gate: hold speech
+        while the candidate sentence reads like deliberation. If CoT never
+        terminates by stream end, final_answer() handles the completion."""
         self.status_cb(f"[brain] {delta}")
+        self._stream_buf += delta
         if self._stream_spoke:
             return
-        self._stream_buf += delta
-        m = _SENTENCE_RE.search(self._stream_buf)
-        if m and m.group(0).strip():
-            self._stream_spoke = True
-            self.speak_cb(strip_thinking(m.group(0)))
+        # strip tagged thinking; keep paragraph structure for the split
+        buf = THINK_RE.sub(" ", self._stream_buf)
+        # the candidate answer is text after the last CoT terminator
+        after = _SENTENCE_SPLIT_RE.split(buf)[-1]
+        m = _SENTENCE_RE.search(after)
+        if not m or not m.group(0).strip():
+            return
+        sentence = m.group(0).strip()
+        if _DELIBERATION_RX.search(sentence):
+            return  # still inside the reasoning: hold speech
+        self._stream_spoke = True
+        self._stream_first_sentence = sentence
+        self.speak_cb(sentence)
 
     def handle(self, text: str) -> dict:
         actions: list[str] = []
@@ -183,6 +210,16 @@ class Agent:
                     self._log_latency("decision", clocks, [d["tool"]], result.get("ok"))
                     return {"spoken": spoken, "actions": [d["tool"]],
                             "route": "decision", "confidence": d["confidence"]}
+                if d["route"] == "chitchat":
+                    # small model already answered ("hello" must never wake
+                    # the 4B brain — live complaint 2026-12-25)
+                    spoken = str(d.get("reply", "")).strip() or "meow!"
+                    self.speak_cb(spoken)
+                    clocks["spoken"] = _now()
+                    self._log_latency("chitchat", clocks, [], True)
+                    return {"spoken": spoken, "actions": [],
+                            "route": "chitchat",
+                            "confidence": d.get("confidence", 1.0)}
                 # escalate: decision + (llm if the router says so)
                 self.slots.ensure({"decision"} | ({"llm"} if "llm" in needs else set()))
             else:
@@ -200,11 +237,15 @@ class Agent:
                 self.history.append(reply)
                 calls = reply.get("tool_calls") or []
                 if not calls:
-                    spoken = strip_thinking(str(reply.get("content", "")))
+                    # final_answer: qwen3 with think=False still prepends
+                    # untagged deliberation ("Okay, the user said ...") —
+                    # never speak it (live failure 2026-12-25)
+                    spoken = final_answer(str(reply.get("content", "")))
                     if self._stream_spoke:
-                        # first sentence already spoke during streaming;
-                        # speak only the remainder (or nothing if it was all)
-                        rest = spoken[len(self._stream_buf.strip()):] if spoken.startswith(self._stream_buf.strip()) else spoken
+                        # first answer sentence already spoke during
+                        # streaming; speak only the remainder
+                        first = self._stream_first_sentence or ""
+                        rest = spoken[len(first):].strip() if first and spoken.startswith(first) else spoken
                         rest = rest.strip()
                         if not rest:
                             spoken_final = spoken  # nothing new to say

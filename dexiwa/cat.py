@@ -302,6 +302,28 @@ def create_tray(app, win, icon, tray_cls, menu_cls, tooltip="DEXIWA — local de
         return None
 
 
+def draw_bubble(p, window_width: int, text: str):
+    """Paint the speech bubble. Module-level so tests can call it with a
+    real QPainter headlessly.
+
+    Contract (tests/test_live_fixes2.py): never raises for any text
+    (empty, long, multiline). The text draw uses the 3-argument
+    drawText(QRect, flags, str) — PyQt6 has NO 2-argument overload (live
+    crash 2026-12-25: TypeError in paintEvent -> core dump)."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor, QFont, QPen
+
+    shown = text if len(text) <= 90 else text[:88] + "…"
+    p.setFont(QFont("Sans-serif", 10))
+    rect = p.boundingRect(window_width - 190, 10, 180, 100, 0, shown)
+    p.setPen(QPen(QColor(60, 40, 100), 2))
+    p.setBrush(QColor(255, 255, 255, 235))
+    p.drawRoundedRect(rect.adjusted(-8, -4, 8, 8), 12, 12)
+    p.setPen(QPen(QColor(40, 30, 70)))
+    # flags argument is mandatory in PyQt6: alignment | word wrap
+    p.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), shown)
+
+
 def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     """The real-Dexter overlay window. Needs a display; returns Qt exit code.
 
@@ -490,15 +512,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 self._draw_bubble(p)
 
         def _draw_bubble(self, p: QPainter):
-            text = self.bubble_text
-            shown = text if len(text) <= 90 else text[:88] + "…"
-            p.setFont(QFont("Sans-serif", 10))
-            rect = p.boundingRect(self.width() - 190, 10, 180, 100, 0, shown)
-            p.setPen(QPen(QColor(60, 40, 100), 2))
-            p.setBrush(QColor(255, 255, 255, 235))
-            p.drawRoundedRect(rect.adjusted(-8, -4, 8, 8), 12, 12)
-            p.setPen(QPen(QColor(40, 30, 70)))
-            p.drawText(rect, shown)
+            draw_bubble(p, self.width(), self.bubble_text)
 
     app = QApplication.instance() or QApplication([])
     win = CatWindow()

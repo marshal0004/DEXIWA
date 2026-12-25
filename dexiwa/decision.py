@@ -26,6 +26,7 @@ import json
 import re
 
 from .ollama_client import OllamaClient, OllamaError
+from .prompts import final_answer
 from .tools.registry import Registry
 
 # Tools the fast path may never execute directly (destructive-class).
@@ -50,6 +51,61 @@ _CREATION_RX = [re.compile(p, re.IGNORECASE) for p in _CONTENT_CREATION]
 
 def _creation_veto(text: str) -> bool:
     return any(rx.search(text) for rx in _CREATION_RX)
+
+
+# Chitchat fast-lane (live complaint 2026-12-25: "hello" woke the 4B brain
+# and took minutes). Greetings/smalltalk are answered by the small decision
+# model DIRECTLY; deterministic gate, no prompt hope. Design: vocabulary
+# membership — EVERY word must be known greeting/smalltalk vocabulary, and
+# the text must contain a greeting core. Any request word ("open", "what",
+# "time") fails membership and escalates; knowledge questions never pass.
+_CHITCHAT_WORDS = {
+    "hi", "hey", "hello", "yo", "sup", "hiya", "hola",          # greetings
+    "good", "morning", "afternoon", "evening", "night",         # good X
+    "how", "are", "you", "doing", "how's", "it", "going",       # how are you
+    "what's", "up", "whats",                                    # what's up
+    "thanks", "thank", "thx", "ty",                             # thanks
+    "bye", "goodbye", "see",                                    # bye
+    "meow", "purr", "prr",                                      # cat sounds
+    "there",                                                    # hey there
+}
+_CHITCHAT_NAMES = {"dex", "dexiwa", "buddy", "pal", "cat", "kitty", "dude"}
+# a passing text must contain at least one of these cores (else "you you"
+# would pass on vocabulary alone)
+_CHITCHAT_CORES = {
+    "hi", "hey", "hello", "yo", "sup", "hiya", "hola", "meow", "purr", "prr",
+    "thanks", "thx", "ty", "thank", "bye", "goodbye",
+    "how are you", "how's it going", "what's up", "whats up",
+    "good morning", "good afternoon", "good evening", "good night", "see you",
+}
+_CHITCHAT_MAX_WORDS = 6
+
+
+def is_chitchat(text: str) -> bool:
+    """True for greetings/smalltalk the small model can answer alone.
+
+    Spec: <= _CHITCHAT_MAX_WORDS words; every word (after stripping
+    punctuation) is in _CHITCHAT_WORDS | _CHITCHAT_NAMES; and a greeting
+    core phrase is present. Pure function; never raises."""
+    s = str(text or "").strip().rstrip("!?., ")
+    if not s or len(s.split()) > _CHITCHAT_MAX_WORDS:
+        return False
+    words = [w.strip(",.!?").lower() for w in s.split()]
+    if not all(w in _CHITCHAT_WORDS | _CHITCHAT_NAMES for w in words):
+        return False
+    joined = " ".join(words)
+    for core in _CHITCHAT_CORES:
+        if core in joined:
+            return True
+    return False
+
+
+_CHITCHAT_PROMPT = (
+    "You are DEXIWA, a playful purple AI cat on the user's Linux PC. "
+    "Reply to this greeting or smalltalk with ONE very short warm sentence "
+    "(you sometimes meow). No reasoning, no preamble, just the reply.\n"
+    "User says: {text}"
+)
 
 _PROMPT = (
     "You are the fast decision module of a desktop cat assistant. "
@@ -136,6 +192,25 @@ class DecisionRouter:
             return {"route": "escalate", "confidence": 0.0,
                     "reason": "content_creation_llm_only",
                     "needs": ["llm"]}
+        # -- chitchat fast-lane: greetings answered by THIS small model --
+        # never wakes the big brain for "hello" (live complaint 2026-12-25)
+        if is_chitchat(t):
+            try:
+                msg = self.client.chat(
+                    self.model,
+                    [{"role": "user", "content": _CHITCHAT_PROMPT.format(text=t[:200])}],
+                    think=False,
+                    keep_alive=getattr(self, "keep_alive", "30m"),
+                )
+                reply = final_answer(str(msg.get("content", "")))
+            except OllamaError:
+                reply = ""
+            if reply:
+                return {"route": "chitchat", "confidence": 1.0,
+                        "reply": reply, "needs": [], "reason": "chitchat"}
+            # empty/broken small-model reply: safe default is escalate
+            return {"route": "escalate", "confidence": 0.0,
+                    "reason": "chitchat_model_empty", "needs": ["llm"]}
         try:
             msg = self.client.chat(
                 self.model,
