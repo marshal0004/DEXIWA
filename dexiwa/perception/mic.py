@@ -42,7 +42,7 @@ def make_listener(
     """
     try:
         from ..voice.listener import EchoFilter, Listener, Sentences
-        from ..voice.models import DEFAULT_VAD, ensure_models
+        from ..voice.models import DEFAULT_STT, DEFAULT_VAD, ensure_models
         from ..voice.stt import load_stt
         from ..voice.vad import SpeechDetector
     except Exception as e:  # sherpa_onnx / numpy missing: voice is optional
@@ -58,18 +58,35 @@ def make_listener(
               "moonshine": "stt-moonshine-tiny-en"}
     stt_key = legacy.get(stt_key.lower(), stt_key) if stt_key.lower() in legacy else stt_key
     if not stt_key.startswith("stt-"):
-        stt_key = "stt-whisper-tiny"
+        stt_key = DEFAULT_STT
     language = str(getattr(cfg, "stt_language", "") or "")
 
     try:
         if progress is not None:
             progress("voice", 0, None)
         paths = ensure_models([stt_key, DEFAULT_VAD], progress=progress)
-        stt = load_stt(stt_key, language=language)
+        # opensky's verified CPU setup (docs/benchmarks/whisper.md: "four
+        # CPU threads"): 4 threads decode ~3-4x faster than the single
+        # thread the stack ran before — live complaint 2026-12-25 "slow
+        # local model results".
+        threads = max(1, min(4, __import__("os").cpu_count() or 1))
+        stt = load_stt(stt_key, num_threads=threads, language=language)
         detector = SpeechDetector(paths[DEFAULT_VAD])
     except Exception as e:
         print(f"[mic] voice models unavailable: {e}")
         return None
+
+    # warm the ears with one silence decode (opensky app/whisper.js
+    # warm-with-silence pattern): the first REAL utterance must not pay
+    # the ONNX session init + first-run cost (live complaint: the first
+    # sentence after launch always felt dead-slow).
+    try:
+        import numpy as _np
+
+        warm = _np.zeros(int(0.3 * 16_000), dtype=_np.float32)
+        stt.transcribe(warm, 16_000)
+    except Exception:
+        pass  # warming is best-effort; never blocks the mic
 
     speaking = {"open": False}
 
@@ -152,6 +169,7 @@ class MicListener:
 
 
 def warm_stt(cfg) -> bool:
-    """Decode once at startup so the first utterance is not the first load
-    (opensky app/whisper.js warm-with-silence pattern). Best-effort."""
+    """Deprecated stub kept for import compatibility: the real warm-up now
+    happens inside make_listener right after the recognizer is built (one
+    0.3 s silence decode — opensky's warm-with-silence pattern)."""
     return True

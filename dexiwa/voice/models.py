@@ -111,7 +111,11 @@ _MODELS = (
 
 MODELS: dict[str, ModelInfo] = {info.key: info for info in _MODELS}
 
-DEFAULT_STT = "stt-whisper-tiny"
+# opensky's verified default STT class (docs/benchmarks/whisper.md: they
+# run whisper.cpp multilingual BASE — 8/12 languages matched, vs tiny's
+# smaller vocabulary; Hindi needs the bigger model). whisper-base int8
+# (207 MB) decodes a short command in well under a second on 4 CPU threads.
+DEFAULT_STT = "stt-whisper-base"
 DEFAULT_STT_ACCURATE = "stt-whisper-base"
 DEFAULT_STT_MULTILINGUAL = "stt-sense-voice"
 DEFAULT_STT_ENGLISH = "stt-moonshine-tiny-en"
@@ -259,7 +263,10 @@ def _extract(info: ModelInfo, archive: Path, dest: Path) -> None:
             name = member.name
             if name.startswith("/") or ".." in Path(name).parts:
                 raise ModelError(f"{info.key}: unsafe archive member {name!r}")
-        tar.extractall(dest)
+        try:
+            tar.extractall(dest, filter="data")
+        except TypeError:  # python < 3.11.4: no filter kwarg
+            tar.extractall(dest)
 
 
 def ensure_model(

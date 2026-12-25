@@ -5,13 +5,13 @@ desktop, with a Jiwa-style agent loop for full computer control. No cloud,
 no API keys, no streaming — everything runs on your machine.
 
 ```
-     qwen3:4b  (brain, Ollama)
+     qwen3.5:4b  (brain AND eyes, Ollama — one hybrid model, chat+VLM)
           ↑↓  tool calls
    agent loop  ↔  20 tools (apps, mouse, keys, windows, files, shell, volume, vision)
           ↑                          ↑
-   faster-whisper (ears)        moondream:latest (eyes, VRAM-swapped)
+   sherpa-onnx whisper-base (ears)  same qwen3.5:4b (eyes: screenshot → text)
           ↑                          ↑
-        mic                    grim/scrot screenshot
+        mic (silero VAD)        mss/scrot screenshot
           ↓
         piper (mouth) → Dexter lip-syncs his real sprites
 ```
@@ -23,9 +23,9 @@ no API keys, no streaming — everything runs on your machine.
 | Body | `dexiwa/cat.py` | Real Dexter sprites (25 webp clips, 39 animations parsed from the original bundle), frameless always-on-top overlay, drag-to-move, speech bubble, tray icon |
 | Brain | `dexiwa/agent.py` | Think→act→speak loop, tool-call round trips, memory injection, guardrails |
 | Hands | `dexiwa/tools/` | 20 Linux desktop tools with JSON schemas + safety guardrail + confirmation |
-| Eyes | `dexiwa/perception/vision.py` | Screenshot → moondream with the 4GB-VRAM swap trick, returns TEXT only |
-| Ears | `dexiwa/speech.py` | Energy VAD + faster-whisper STT |
-| Mouth | `dexiwa/speech.py` | piper TTS with markdown stripping |
+| Eyes | `dexiwa/perception/vision.py` | Screenshot → qwen3.5:4b (same weights as the brain: no VRAM swap), returns TEXT only; deixis grounding for find-and-click |
+| Ears | `dexiwa/voice/` | silero VAD + sherpa-onnx whisper-base STT (CPU-only), live partials into the island |
+| Mouth | `dexiwa/speech.py` | piper TTS (voice auto-downloaded, SHA-256 pinned) + markdown stripping |
 | Memory | `dexiwa/memory.py` | Keyword long-term memory (`remember ...` in chat) |
 | Ollama | `dexiwa/ollama_client.py` | Minimal client, shapes verified against official docs |
 
@@ -33,9 +33,10 @@ no API keys, no streaming — everything runs on your machine.
 
 ```bash
 ./setup.sh          # installs system tools + pip deps + suggests ollama pulls
-ollama pull qwen3.5:4b
-ollama pull moondream
+ollama pull qwen3.5:4b     # the one hybrid brain+eyes model
+ollama pull qwen3.5:0.8b  # optional fast router
 python -m dexiwa.main --check   # all green = ready
+bash verify.sh             # full chain: curl + unit + live E2E
 ```
 
 ## The fast layer (v0.2)
@@ -103,7 +104,7 @@ mouse/keyboard control additionally needs `ydotoold` running
 
 Talk to him in the terminal or by mic. Say things like:
 - "open firefox and search for cat toys"
-- "what's on my screen?"  (uses moondream; Dexter thinks ~10-30s on the swap)
+- "what's on my screen?"  (the same qwen3.5:4b looks — no model swap)
 - "set volume to 30"
 - "remember that I hate VSCode"
 - "read the error dialog and tell me what it says"
@@ -125,8 +126,9 @@ and friends even if the model tries.
 
 ```bash
 pip install pytest
-python -m pytest tests/ -q    # 139 tests, all headless-safe
+python -m pytest tests/ -q    # 316 tests, all headless-safe
 python3 scripts/mutation_gate.py   # mutation gate: 5/5 must be caught
+python3 tests/e2e_live.py         # LIVE E2E: real models, real audio, real GUI
 ```
 
 Live verification against a real cloud model (z.ai stand-in for Ollama):
@@ -144,6 +146,8 @@ original Dexter project.
 ## Hardware expectations (i5 / 16GB / 4GB VRAM)
 
 - Voice reply: ~3-8s with thinking off
-- Vision look-and-report: +10-30s per look (VRAM swap)
+- Vision look-and-report: no VRAM swap anymore (one hybrid model), so a look
+  costs one qwen3.5:4b call — seconds, not tens of seconds
+- STT: whisper-base decodes a short command in well under a second on CPU
 - First-try click precision: ~80-90% on simple screens (verify-retry loop
   improves this)

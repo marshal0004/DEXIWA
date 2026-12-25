@@ -270,6 +270,49 @@ def has_display() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
+def prefer_xcb_platform(display: str | None, wayland: str | None,
+                        forced: str | None) -> str | None:
+    """Which QT_QPA_PLATFORM to force before QApplication is created. Pure.
+
+    Root cause this fixes (live 2026-12-25): on a Wayland session Qt picks
+    the wayland QPA, where clients may NOT position their own windows —
+    self.move() is a silent protocol no-op. The reference apps the cat is
+    modeled on (dexter-code and opensky) are Electron, which on Linux
+    renders through XWayland by default: there window geometry is honored.
+    Live symptoms: the island parked mid-screen instead of top, the cat
+    spawned mid-screen and never strolled. Whenever an X display exists
+    (X11 or XWayland) we run on xcb exactly like the reference apps; only a
+    pure-Wayland machine (no DISPLAY at all) keeps the wayland QPA.
+    """
+    if forced:
+        return None  # the user forced a platform: never override it
+    if display:
+        return "xcb"
+    if wayland:
+        return "wayland"
+    return None
+
+
+def spawn_point(screen_w: int, screen_h: int, win_w: int, win_h: int,
+                margin: int = 28) -> tuple[int, int]:
+    """Dexter's spawn spot: bottom-center of the screen. Pure, clamped."""
+    x = max(0, (screen_w - win_w) // 2)
+    y = max(0, screen_h - win_h - margin)
+    return x, y
+
+
+def cat_busy(listening_on: bool, thinking_on: bool,
+             speaking_until: float, now: float) -> bool:
+    """Is the cat busy RIGHT NOW? Pure predicate (checked by tests).
+
+    Root cause this fixes (live 2026-12-25): busy was read off the island
+    lane, which sticks at "speaking" FOREVER after the cat says anything
+    (nothing resets it) — so ambient behaviors and strolls were permanently
+    disabled after the first spoken line and the cat froze. The truth is
+    the explicit on/off lane events + the bubble window."""
+    return bool(listening_on or thinking_on or now < speaking_until)
+
+
 def create_tray(app, win, icon, tray_cls, menu_cls, tooltip="DEXIWA — local desktop cat"):
     """Create the tray icon only if the desktop actually has a system tray.
 
@@ -357,8 +400,19 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     """
     if not has_display():
         raise RuntimeError("no DISPLAY/WAYLAND_DISPLAY: use --headless")
+    # Reference-app platform choice (dexter-code/opensky are Electron: they
+    # render through XWayland on Linux, where window positioning works).
+    # Set BEFORE any PyQt6 import: the QPA platform is picked at load time.
+    import os
+
+    platform = prefer_xcb_platform(
+        os.environ.get("DISPLAY"), os.environ.get("WAYLAND_DISPLAY"),
+        os.environ.get("QT_QPA_PLATFORM"),
+    )
+    if platform is not None:
+        os.environ["QT_QPA_PLATFORM"] = platform
     from PyQt6.QtCore import Qt, QTimer
-    from PyQt6.QtGui import QColor, QFont, QImage, QIcon, QPainter, QPen, QPixmap
+    from PyQt6.QtGui import QColor, QImage, QIcon, QPainter, QPixmap
     from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
     book = ClipBook.load()
@@ -383,6 +437,11 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self.player.play("idle")
             self.bubble_text = ""
             self.bubble_until = 0.0
+            # explicit lane flags (the island lane is display state, NOT a
+            # busy source — see cat_busy; listening/thinking come in paired
+            # True/False events from the agent loop)
+            self._listening_on = False
+            self._thinking_on = False
             self._last_frame_time = 0.0
             self._qt_frames: dict[tuple, QImage] = {}
 
@@ -410,7 +469,17 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self.island.update("speaking", time.time(), reply=text)
             self.behaviors.note_activity(time.time())
 
+        def enter(self):
+            """Dexter's arrival (dexter-code launch-entrance): the portal
+            clip plays once (~2.1s, range [9,60] @ 24fps), then the loop
+            falls back to idle; the greeting bubble/TTS runs in parallel."""
+            try:
+                self.set_state("hero")  # launch-entrance, mode once
+            except KeyError:
+                pass
+
         def listening(self, on: bool):
+            self._listening_on = bool(on)
             self.set_state("listening_in" if on else "listening_out")
             if on:
                 self.island.update("listening", time.time())
@@ -419,6 +488,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 self.island.update("idle", time.time())
 
         def thinking(self, on: bool):
+            self._thinking_on = bool(on)
             self.set_state("thinking_in" if on else "thinking_out")
             if on:
                 self.island.update("thinking", time.time())
@@ -474,9 +544,17 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         def _tick(self):
             self._drain_events()
             now = time.monotonic()
-            busy = self.island.lane in ("listening", "thinking", "acting", "speaking")
-            # strolls: only while not busy and enabled (X11 can actually
-            # move the window; on Wayland self-move is a no-op — probe once)
+            # busy truth: explicit lane flags + the bubble window (cat_busy).
+            # The island LANE must never gate life again: it sticks at
+            # "speaking" after the first spoken line and froze the cat
+            # (live 2026-12-25: no ambient, no strolls, dead cat).
+            busy = cat_busy(self._listening_on, self._thinking_on,
+                            self.bubble_until, time.time())
+            if self.island.lane == "speaking" and time.time() > self.bubble_until:
+                self.island.update("idle", time.time())  # settle the pill
+            # strolls: only while not busy and enabled (the xcb platform
+            # choice makes self.move() honored on X11 AND XWayland, like
+            # the Electron reference apps; pure-Wayland keeps the no-op)
             if getattr(cfg, "stroll_enabled", True) and not busy:
                 self._stroll_step(now)
             interval = 1.0 / max(1, self.player.fps())
@@ -684,16 +762,27 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._refresh)
             self._timer.start(200)
+            self._place_top_center()
+
+        def _place_top_center(self):
+            """Park top-center of the primary screen's work area — opensky's
+            bar anchor (BarBounds.place: center = area.x + area.width/2,
+            top = area.y + 7). Honored on X11/XWayland (the xcb platform
+            this app now prefers); a pure-Wayland session keeps the
+            compositor's placement — display still works, position may not."""
+            screen = QApplication.instance().primaryScreen()
+            if screen is None:
+                return
+            g = screen.availableGeometry()
+            from .island import island_point
+
+            self.move(*island_point(g.x(), g.y(), g.width(), self.width()))
 
         def _refresh(self):
             snap = self.model.snapshot(time.time())
             if snap["visible"]:
                 self._lines = snap["lines"]
-                # park top-center of the primary screen
-                screen = QApplication.instance().primaryScreen()
-                if screen is not None:
-                    g = screen.availableGeometry()
-                    self.move(g.center().x() - self.width() // 2, g.top() + 8)
+                self._place_top_center()
                 if not self.isVisible():
                     self.show()
             elif self.isVisible():
@@ -708,7 +797,29 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
     app = QApplication.instance() or QApplication([])
     win = CatWindow()
+    # Dexter's spawn spot: bottom-center of the primary screen.
+    screen = app.primaryScreen()
+    if screen is not None:
+        g = screen.availableGeometry()
+        win.move(*spawn_point(g.width(), g.height(), win.width(), win.height()))
     win.show()
+    # the arrival: portal entrance clip, THEN "hi boss!" (dexter greets
+    # after the portal closes — the greeting must not kill the entrance); the
+    # calm clock starts NOW, so posture (sit/sleep) and the first ambient
+    # behavior are on the schedule from second one.
+    win.behaviors.note_activity(time.monotonic())
+    win.enter()
+
+    def _greet():
+        if agent is not None and agent.speak_cb is not None:
+            try:
+                agent.speak_cb("hi boss!")  # bubble + TTS audio greeting
+            except Exception:
+                win.say("hi boss!")
+        else:
+            win.say("hi boss!")
+
+    QTimer.singleShot(2300, _greet)  # launch-entrance runs ~2.1 s first
 
     # the status island: what you said + what the cat is doing, always visible
     island_win = None

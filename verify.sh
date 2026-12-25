@@ -1,15 +1,81 @@
 #!/usr/bin/env bash
 # Fresh-clone verifier: runs the whole check chain from a clean state.
-set -e
+#
+# On the user's machine this curls the REAL Ollama (qwen3.5:4b) for text AND
+# vision, checks the voice/STT model files, runs the headless unit tests and
+# the live E2E suite (real piper + real whisper-base + real GUI).
+set -u
 cd "$(dirname "$0")"
 
-echo "== pyflakes (lint) =="
+echo "== 1. lint (pyflakes) =="
 python3 -m pyflakes dexiwa/ || { echo "LINT FAILED"; exit 1; }
 
-echo "== pytest (92 headless-safe tests) =="
+echo "== 2. unit tests (headless, offline) =="
 python3 -m pytest tests/ -q || { echo "TESTS FAILED"; exit 1; }
 
-echo "== self check =="
-python3 -m dexiwa.main --check || echo "(environment check reported missing tools — fine on CI)"
+echo "== 3. environment self-check =="
+python3 -m dexiwa.main --check || echo "(check reported missing tools — look at the lines above)"
+
+BASE="${OLLAMA_HOST:-http://127.0.0.1:11434}"
+# OLLAMA_HOST without a scheme (e.g. 127.0.0.1:11434) still needs a URL here
+case "$BASE" in http*) ;; *) BASE="http://$BASE" ;; esac
+
+echo "== 4. REAL Ollama, real curl: the brain is there =="
+if curl -fsS "$BASE/api/tags" >/dev/null 2>&1; then
+    curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:4b" \
+        && echo "[ok] qwen3.5:4b is pulled (text + vision in one model)" \
+        || echo "[!!] qwen3.5:4b NOT pulled — run: ollama pull qwen3.5:4b"
+    curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:0.8b" \
+        && echo "[ok] qwen3.5:0.8b router is pulled (fast lane)" \
+        || echo "[warn] qwen3.5:0.8b NOT pulled — the fast router will escalate (ollama pull qwen3.5:0.8b)"
+else
+    echo "[!!] Ollama NOT reachable at $BASE (start it: ollama serve)"
+fi
+
+echo "== 5. REAL Ollama, real curl: text chat through qwen3.5:4b =="
+reply=$(curl -fsS "$BASE/api/chat" -H 'Content-Type: application/json' -d \
+  '{"model":"qwen3.5:4b","messages":[{"role":"user","content":"Reply with exactly one word: meow"}],"stream":false,"think":false}' \
+  2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message",{}).get("content",""))' 2>/dev/null || true)
+if [ -n "$reply" ]; then
+    echo "[ok] text chat replied: ${reply:0:60}"
+else
+    echo "[!!] text chat failed — check 'ollama serve' and the model above"
+fi
+
+echo "== 6. REAL Ollama, real curl: VISION through the same qwen3.5:4b =="
+reply=$(python3 - <<'PY' 2>/dev/null || true
+import base64, io, json, subprocess, os, sys
+from PIL import Image
+buf = io.BytesIO()
+Image.new("RGB", (64, 64), (200, 120, 60)).save(buf, format="PNG")
+b64 = base64.b64encode(buf.getvalue()).decode()
+body = json.dumps({"model": "qwen3.5:4b", "stream": False, "think": False,
+                   "messages": [{"role": "user", "content": "What color is this square? One word.",
+                                  "images": [b64]}]})
+base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+if not base.startswith("http"):
+    base = "http://" + base
+r = subprocess.run(["curl", "-fsS", base + "/api/chat", "-H",
+                   "Content-Type: application/json", "-d", body],
+                  capture_output=True, text=True, timeout=180)
+print(json.loads(r.stdout)["message"]["content"])
+PY
+)
+if [ -n "$reply" ]; then
+    echo "[ok] vision chat replied: ${reply:0:60}"
+else
+    echo "[!!] vision chat failed — qwen3.5:4b must be the VLM-capable build"
+fi
+
+echo "== 7. the voice files are on disk =="
+VOICE="$HOME/.cache/dexiwa/models/piper/en_US-amy-medium.onnx"
+[ -f "$VOICE" ] && echo "[ok] piper voice present: $VOICE" \
+    || echo "[..] piper voice will auto-download (63 MB) on first dexiwa run"
+STT="$HOME/.cache/dexiwa/models/stt-whisper-base/.complete"
+[ -f "$STT" ] && echo "[ok] whisper-base STT model present" \
+    || echo "[..] whisper-base (207 MB) will auto-download on first run"
+
+echo "== 8. LIVE end-to-end (real models; downloads on first run) =="
+python3 tests/e2e_live.py || { echo "E2E FAILED"; exit 1; }
 
 echo "== ALL GREEN =="

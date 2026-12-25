@@ -47,7 +47,7 @@ class Config:
     brain_model: str = "qwen3.5:4b"         # big brain (chat + tools + VLM)
     vision_model: str = "qwen3.5:4b"        # eyes (same hybrid weights)
     num_predict: int = 300          # hard generation cap: no more minute-long CoT
-    stt_model: str = "stt-whisper-tiny"  # localdive registry key (legacy sizes map in mic.py)
+    stt_model: str = "stt-whisper-base"  # opensky's verified default class (was tiny)
     stt_language: str = ""            # "" = auto-detect; ISO code pins it ("en", "hi", ...)
     stt_compute: str = "int8"          # kept for old config.json files (ignored now)
     tts_voice: str = ""                # piper voice name or .onnx path; "" = auto

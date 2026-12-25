@@ -35,7 +35,6 @@ from .perception.vision import VisionLoop
 from .prompts import (
     THINK_RE,
     final_answer,
-    strip_thinking,
     system_prompt,
 )
 from .tools.registry import Registry, ToolContext

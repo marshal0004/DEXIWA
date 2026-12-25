@@ -64,13 +64,41 @@ def speak_pipeline(cfg, blocking: bool = False):
     blocking=False (default): playback runs on a daemon thread so the
     agent loop NEVER waits for audio to finish — the cat keeps hearing
     while it meows (root cause 5 in PERFORMANCE.md).
-    """
-    import shutil
 
-    from .speech import PiperTTS
+    2026-12-25 v5: the piper VOICE is ensured on disk first (piper does NOT
+    auto-download voices — live failure "Unable to find voice", the cat
+    never talked). The voice lands in ~/.cache/dexiwa/models/piper with
+    SHA-256 verification, 63 MB one-time; failures degrade to terminal
+    print with a clear reason instead of silence."""
+    from .speech import PIPER_VOICE, PiperTTS, ensure_piper_voice, pick_player
 
-    tts = PiperTTS(cfg.tts_voice or "en_US-amy-medium")
-    player = shutil.which("aplay") or shutil.which("paplay") or shutil.which("ffplay")
+    def _progress(key, done, total):
+        if total:
+            print(f"\r[voice] downloading {key}: "
+                  f"{done / 1048576:.0f}/{total / 1048576:.0f} MB",
+                  end="", flush=True)
+        else:
+            print(f"\r[voice] downloading {key} ...", end="", flush=True)
+
+    voice = str(getattr(cfg, "tts_voice", "") or "").strip()
+    try:
+        # voice: existing .onnx path -> used as-is; name -> ensured in cache
+        from pathlib import Path as _Path
+
+        if voice and _Path(voice).is_file():
+            model = voice
+        else:
+            model = str(ensure_piper_voice(voice or PIPER_VOICE,
+                                           progress=_progress))
+            print(f"\n[voice] piper voice ready: {model}")
+    except Exception as e:
+        print(f"\n[voice] TTS degraded (no voice): {e}")
+        model = voice or PIPER_VOICE  # piper may still find it by name
+
+    tts = PiperTTS(model)
+    player = pick_player()
+    if player is None:
+        print("[voice] no audio player found (aplay/paplay/pw-play/ffplay)")
 
     def _play(path: str):
         import subprocess
@@ -107,6 +135,8 @@ def run_check(cfg) -> int:
     """Environment self-check; exit 0 = ready."""
     import shutil
 
+    from .speech import pick_player  # noqa: F401  (used in the player check)
+
     client = OllamaClient(cfg.ollama_url)
     ok = True
     print("== DEXIWA environment check ==")
@@ -135,6 +165,7 @@ def run_check(cfg) -> int:
         ("mss", "fast screenshots (pip package)"),
         ("scrot", "screenshots fallback (X11)"),
         ("grim", "screenshots fallback (Wayland)"),
+        ("aplay/paplay/pw-play/ffplay", "audio playback for the voice"),
     ]:
         if tool in ("sherpa-onnx", "sounddevice", "python-xlib", "pynput", "mss"):
             present = _module_available({
@@ -144,6 +175,8 @@ def run_check(cfg) -> int:
                 "pynput": "pynput",
                 "mss": "mss",
             }[tool])
+        elif tool == "aplay/paplay/pw-play/ffplay":
+            present = pick_player() is not None
         else:
             present = shutil.which(tool) is not None
         mark = "ok" if present else "missing"

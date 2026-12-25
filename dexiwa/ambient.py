@@ -28,7 +28,7 @@ Contract (spec, checked by tests/test_ambient.py; pure, no Qt):
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # ---- dexter-code constants (dist bundle, 2026-12 probe) ----
 AMBIENT_GAP_S = (60, 150)      # next ambient 60-150s after the last one

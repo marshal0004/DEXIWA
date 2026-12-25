@@ -20,6 +20,7 @@ Contract (spec, checked by tests/test_speech.py):
 from __future__ import annotations
 
 import array
+import hashlib
 from pathlib import Path
 from typing import Callable
 
@@ -183,22 +184,46 @@ class Transcriber:
 class PiperTTS:
     """Piper TTS.
 
-    Verified invocation (piper1-gpl docs/CLI.md, probed 2026-12):
-    - pip package: python3 -m piper_tts -m <voice> -f <wav> -- '<text>'
-    - binary release: text via STDIN, short flags -m <voice> -f <wav>
+    Verified invocation (piper1-gpl docs/CLI.md, probed 2026-12-25 on the
+    real pip package piper-tts 1.9.2):
+    - pip package: ``<sys.executable> -m piper_tts -m <voice> -f <wav> -- '<text>'``
+      (short voice NAMES need a download first — piper does NOT fetch them:
+      live failure 2026-12-25, "Unable to find voice: en_US-amy-medium (use
+      piper_tts.download_voices)" — so we always resolve to the DOWNLOADED
+      .onnx PATH in the dexiwa cache and pass that).
+    - binary release: text via STDIN, short flags ``piper -m <voice> -f <wav>``
     We try the pip module form first, then the binary form.
     Runner protocol: runner(cmd, stdin_text="") -> (code, stdout, stderr).
     """
 
-    def __init__(self, voice: str = "", runner: Callable | None = None):
-        self.voice = voice
+    def __init__(self, voice: str = "", runner: Callable | None = None,
+                 voice_dir: Path | None = None, ensure=None):
+        # voice: a .onnx/.onnx.json-stem PATH already on disk, OR a piper
+        # voice NAME ("en_US-amy-medium") resolved through ensure_piper_voice.
+        # ensure(name, cache=...) is injectable for tests; default =
+        # ensure_piper_voice (real pinned download).
+        self.voice = voice or PIPER_VOICE
         self.runner = runner or _subprocess_run
+        self.voice_dir = voice_dir
+        self._ensure = ensure or ensure_piper_voice
+
+    def _model_path(self) -> str:
+        p = Path(self.voice)
+        if p.is_file():
+            return str(p)
+        if self.voice == PIPER_VOICE:
+            # the curated default: guaranteed on disk via our own download
+            # (piper never fetches voices itself — live failure 2026-12-25)
+            return str(self._ensure(self.voice, cache=self.voice_dir))
+        return self.voice  # another name: piper's own data-dir lookup
 
     def _commands(self, text: str, out: str) -> list[tuple[list, str]]:
+        model = self._model_path()
+        exe = _sys_executable()
         # (cmd, stdin_text) pairs: text as trailing arg, or via stdin for binary
         return [
-            (["python3", "-m", "piper_tts", "-m", self.voice, "-f", out, "--", text], ""),
-            (["piper", "-m", self.voice, "-f", out], text),
+            ([exe, "-m", "piper_tts", "-m", model, "-f", out, "--", text], ""),
+            (["piper", "-m", model, "-f", out], text),
         ]
 
     def speak(self, text: str) -> dict:
@@ -217,6 +242,150 @@ class PiperTTS:
                 return {"ok": True, "path": out}
             last_err = se.strip()[:120] or f"exit {code}"
         return {"ok": False, "error": f"piper failed: {last_err}"}
+
+
+# ---- the mouth's voice: piper model files, pinned (2026-12-25 probe) ----
+PIPER_VOICE = "en_US-amy-medium"
+PIPER_VOICE_URL = (
+    "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+    "/en/en_US/amy/medium/en_US-amy-medium"
+)
+#: name -> (file suffix, bytes, sha256). Verified download of the exact
+#: bytes piper_tts.download_voices fetches (2026-12-25 probe).
+PIPER_VOICE_FILES = {
+    ".onnx": (63_221_984,
+              "cf9ccdec59f05adee47173f6fb4d89e8b0c5f30c178748d2572fe4efd1d2724c"),
+    ".onnx.json": (6_289,
+                   "27490c2197e3e7b566b051fc0b1dae21200e72b44c209731419effdbbe0789e5"),
+}
+Progress = Callable[[str, int, int | None], None]
+_CHUNK = 64 * 1024
+
+
+def _pinned_sha(dest: Path) -> str:
+    """The pinned digest for a voice file, matched by full name suffix
+    (".onnx.json" has Path.suffix ".json", NOT ".onnx.json" — match by
+    name.endswith, not suffix)."""
+    for suffix, (_size, sha) in PIPER_VOICE_FILES.items():
+        if dest.name.endswith(suffix):
+            return sha
+    raise ValueError(f"unpinned piper voice file: {dest.name}")
+
+
+def _default_fetch(url: str, dest: Path, progress: "Progress | None",
+                   key: str) -> None:
+    """Streaming HTTPS download with SHA-256 check (models.py _download
+    pattern: tmp file, atomic rename, progress callback)."""
+    import time as _time
+    import urllib.error
+    import urllib.request
+
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    started = _time.monotonic()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "dexiwa"})
+        with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as fh:
+            total: int | None = None
+            header = resp.headers.get("Content-Length")
+            if header:
+                with __import__("contextlib").suppress(ValueError):
+                    total = int(header)
+            done = 0
+            for chunk in iter(lambda: resp.read(_CHUNK), b""):
+                if not chunk:
+                    break
+                fh.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if progress is not None and _time.monotonic() - started > 0.1:
+                    progress(key, done, total)
+                    started = _time.monotonic()
+        expected = _pinned_sha(dest)
+        if digest.hexdigest() != expected:
+            raise ChecksumError(
+                f"{dest.name}: SHA-256 mismatch (expected {expected})")
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    if progress is not None:
+        progress(key, dest.stat().st_size, dest.stat().st_size)
+
+
+class ChecksumError(RuntimeError):
+    """A downloaded piper voice does not match its pinned SHA-256."""
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_piper_voice(
+    name: str = PIPER_VOICE,
+    *,
+    cache: Path | None = None,
+    progress: Progress | None = None,
+    fetch=None,
+    digest_of=None,
+) -> Path:
+    """Download the piper voice (.onnx + .onnx.json) into the dexiwa cache.
+
+    Only the named default voice is curated (name-checked against
+    PIPER_VOICE_FILES; other names raise — no arbitrary downloads). The
+    ``.sha256`` sidecar marks a verified download so later starts skip the
+    network entirely; a damaged file (hash mismatch) is re-downloaded.
+
+    fetch(url, dest, progress, key) and digest_of(path) are injectable for
+    tests; production uses _default_fetch + _sha256_file. Never returns a
+    missing path: raises on any failure.
+    """
+    if name != PIPER_VOICE:
+        raise ValueError(
+            f"unknown piper voice {name!r}: only {PIPER_VOICE!r} is curated "
+            f"(see dexiwa/speech.py PIPER_VOICE_FILES)")
+    fetch = fetch or _default_fetch
+    digest_of = digest_of or _sha256_file
+    root = (Path(cache) if cache is not None
+            else Path.home() / ".cache" / "dexiwa" / "models" / "piper")
+    root.mkdir(parents=True, exist_ok=True)
+    for suffix, (size, sha) in PIPER_VOICE_FILES.items():
+        dest = root / f"{name}{suffix}"
+        sidecar = dest.with_name(dest.name + ".sha256")
+        if dest.is_file() and sidecar.is_file() \
+                and sidecar.read_text(encoding="utf-8").strip() == sha:
+            continue  # verified on a previous run: keep it
+        if dest.is_file() and digest_of(dest) == sha:
+            sidecar.write_text(sha, encoding="utf-8")
+            continue  # present and intact, just unmarked (e.g. piper's own
+            # download_voices fetched it): mark it, don't re-download
+        fetch(f"{PIPER_VOICE_URL}{suffix}", dest, progress, f"voice-{name}{suffix}")
+        sidecar.write_text(sha, encoding="utf-8")
+    return root / f"{name}.onnx"
+
+
+def pick_player() -> str | None:
+    """First audio player binary that exists: ALSA/PipeWire chain.
+
+    aplay (alsa-utils) -> paplay (PulseAudio compat) -> pw-play (PipeWire
+    native, Arch default) -> ffplay (ffmpeg)."""
+    import shutil as _shutil
+
+    for player in ("aplay", "paplay", "pw-play", "ffplay"):
+        if _shutil.which(player):
+            return player
+    return None
+
+
+def _sys_executable() -> str:
+    import sys
+
+    return sys.executable or "python3"
 
 
 def _subprocess_run(cmd: list, stdin_text: str = "") -> tuple[int, str, str]:

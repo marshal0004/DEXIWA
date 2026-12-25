@@ -379,6 +379,8 @@ class TestSpeech:
     def test_piper_speaks_via_module_form(self):
         import pathlib
 
+        from dexiwa.speech import _sys_executable
+
         calls = []
 
         def fake_runner(cmd, stdin_text=""):
@@ -390,19 +392,23 @@ class TestSpeech:
         res = tts.speak("**hello** (world)")
         assert res["ok"], res
         # markdown stripped, text passed after -- per verified piper1-gpl CLI
+        # (2026-12-25 re-probe: the pip module is invoked with the CURRENT
+        # interpreter, not a bare "python3" — same env the package is in)
         assert calls[0] == [
-            "python3", "-m", "piper_tts", "-m", "en_US-lessac-medium",
+            _sys_executable(), "-m", "piper_tts", "-m", "en_US-lessac-medium",
             "-f", "/tmp/dexiwa_tts.wav", "--", "hello world",
         ]
 
     def test_piper_falls_back_to_binary_form(self):
         import pathlib
 
+        from dexiwa.speech import _sys_executable
+
         calls = []
 
         def fake_runner(cmd, stdin_text=""):
             calls.append(cmd)
-            if cmd[0] == "python3":
+            if cmd[0] == _sys_executable():
                 return 1, "", "No module named piper_tts"
             pathlib.Path("/tmp/dexiwa_tts.wav").write_bytes(b"RIFF")
             return 0, "", ""

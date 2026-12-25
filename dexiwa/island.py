@@ -37,6 +37,20 @@ LANE_LABELS = {
 LANE_ORDER = ("listening", "thinking", "acting", "speaking")
 
 
+def island_point(area_x: int, area_y: int, area_w: int, win_w: int,
+                 margin: int = 8) -> tuple[int, int]:
+    """The island's anchor: top-center of the work area. Pure, clamped.
+
+    This is opensky's bar anchor verbatim (app/bar-bounds.js
+    BarBounds.place: ``this.center = area.x + area.width / 2; this.top =
+    area.y + 7``) — the pill the user asked for at the TOP of the screen.
+    Honored on X11/XWayland (the xcb platform cat.py prefers); a
+    pure-Wayland compositor may keep its own placement."""
+    x = area_x + max(0, (area_w - win_w) // 2)
+    y = area_y + margin
+    return x, y
+
+
 def clamp_line(text: str, limit: int = MAX_LINE) -> str:
     """One island line: whitespace-collapsed, clamped with an ellipsis."""
     s = " ".join(str(text or "").split())

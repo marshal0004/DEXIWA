@@ -1,0 +1,497 @@
+"""LIVE end-to-end verification: real models, real audio, real GUI, real curl.
+
+This is NOT part of the headless pytest run (it downloads models and needs
+a machine): run it directly, from the repo root:
+
+    python3 tests/e2e_live.py            # everything
+    python3 tests/e2e_live.py tts stt    # only these stages
+
+Stages
+- tts     : REAL piper voice download (63 MB, pinned SHA-256) + synthesis of
+            a WAV + header/duration checks. Proves the cat can talk.
+- stt     : REAL sherpa-onnx whisper-base decode of the tts stage's WAV
+            (cross-check: one engine's output understood by the other) +
+            the REAL Sentences pipeline (partials + final events) with the
+            REAL silero VAD. Proves the cat can hear.
+- gui     : REAL GUI under Xvfb with QT_QPA_PLATFORM=xcb: the entrance clip
+            animates, frames advance, the island sits top-center, the busy
+            freeze is gone (ambient life resumes), a stroll MOVES the
+            window, and screenshots land in tests/e2e-artifacts/.
+- ollama  : the full agent loop against the wire-exact local harness, with
+            REAL curl commands driving it (see tests/ollama_harness.py):
+            tags/streaming chat/tool dispatch/routing assertions — text AND
+            vision requests must go to qwen3.5:4b.
+
+Exit code 0 = all requested stages green. Failures print [FAIL] lines.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+ARTIFACTS = ROOT / "tests" / "e2e-artifacts"
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, cond, detail: str = "") -> bool:
+    ok = bool(cond)
+    RESULTS.append((name, ok, str(detail)[:200]))
+    print(("[ OK ] " if ok else "[FAIL] ") + name + (f" — {detail}" if detail else ""))
+    return ok
+
+
+def e2e_tts() -> None:
+    print("\n== stage tts: the mouth (real piper) ==")
+    from dexiwa.speech import PIPER_VOICE, PiperTTS, ensure_piper_voice
+
+    def progress(key, done, total):
+        if total:
+            print(f"\r  {key}: {done / 1048576:.0f}/{total / 1048576:.0f} MB",
+                  end="", flush=True)
+
+    path = ensure_piper_voice(progress=progress)
+    print()
+    check("tts.voice-downloaded", path.is_file(), path)
+    check("tts.voice-sha-pinned", (path.with_suffix(".onnx.sha256")).is_file())
+
+    tts = PiperTTS(str(path))
+    res = tts.speak("Hello boss, the cat can talk now.")
+    check("tts.speak-ok", res.get("ok"), res.get("error", ""))
+    wav = res.get("path", "")
+    if wav:
+        w = wave.open(wav)
+        check("tts.wav-header", w.getframerate() == 22050 and w.getnchannels() == 1,
+              f"{w.getframerate()} Hz, {w.getnchannels()} ch")
+        check("tts.wav-duration", w.getnframes() / w.getframerate() >= 1.0,
+              f"{w.getnframes() / w.getframerate():.2f} s")
+
+
+def _load_16k(path: str):
+    import numpy as np
+
+    w = wave.open(path)
+    raw = w.readframes(w.getnframes())
+    n, rate = w.getnchannels(), w.getframerate()
+    s = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if n > 1:
+        s = s.reshape(-1, n).mean(axis=1)
+    if rate != 16000:
+        t_old = np.arange(len(s), dtype=np.float64) / rate
+        dur = len(s) / rate
+        t_new = np.arange(0, dur, 1.0 / 16000, dtype=np.float64)
+        s = np.interp(t_new, t_old, s).astype(np.float32)
+    return s
+
+
+def e2e_stt() -> None:
+    print("\n== stage stt: the ears (real whisper-base + real silero VAD) ==")
+    from dexiwa.speech import PiperTTS, ensure_piper_voice
+    from dexiwa.voice.models import ensure_models
+    from dexiwa.voice.stt import load_stt
+
+    if not Path("/tmp/dexiwa_tts.wav").is_file():
+        tts = PiperTTS(str(ensure_piper_voice()))
+        res = tts.speak("Hello boss, the cat can talk now.")
+        assert res.get("ok"), f"stt stage needs the tts stage output: {res}"
+
+    samples = _load_16k("/tmp/dexiwa_tts.wav")
+    threads = max(1, min(4, os.cpu_count() or 1))
+
+    print(f"  loading whisper-base ({threads} threads)...")
+    stt = load_stt("stt-whisper-base", num_threads=threads)
+    t0 = time.monotonic()
+    text = stt.transcribe(samples, 16000)
+    dt = time.monotonic() - t0
+    low = text.lower()
+    check("stt.transcribes-cross-engine", "cat" in low and "talk" in low, text)
+    check("stt.fast-cpu-decode", dt < 8.0, f"{dt:.2f} s for "
+          f"{len(samples) / 16000:.1f} s of audio")
+
+    # the REAL VAD on the same audio: loud speech windows vs silence
+    import numpy as np
+
+    from dexiwa.voice.models import DEFAULT_VAD
+    from dexiwa.voice.vad import SpeechDetector
+
+    paths = ensure_models([DEFAULT_VAD])
+    det = SpeechDetector(paths[DEFAULT_VAD])
+    hits = [off for off in range(0, len(samples) - 512, 512)
+            if det.is_speech(samples[off:off + 512].copy())]
+    check("stt.vad-detects-speech", len(hits) >= 20,
+          f"{len(hits)} speech windows in {len(samples) / 16000:.1f} s audio, "
+          f"first at {hits[0] / 16000:.2f} s" if hits else "no speech detected")
+    check("stt.vad-silence-quiet",
+          not any(det.is_speech(np.zeros(512, dtype=np.float32))
+                  for _ in range(4)))
+
+    # the REAL Sentences pipeline: partials while talking + final at the
+    # end — blocks fed exactly like the mic thread does (512 at a time)
+    from dexiwa.voice.listener import Sentences
+
+    events = []
+
+    class LoudMiddle:
+        """Deterministic stand-in for the mic: speech in the middle 85%."""
+
+        def __init__(self):
+            self.i = 0
+
+        def is_speech(self, block) -> bool:
+            self.i += 1
+            return 0.05 * 16000 < self.i * 512 < 0.9 * len(samples)
+
+        def reset(self):
+            self.i = 0
+
+    sent = Sentences(stt, LoudMiddle(), lambda k, v: events.append((k, v)))
+    for off in range(0, len(samples), 512):
+        sent.feed(samples[off: off + 512].copy())
+    for _ in range(int(1.5 * 16000 / 512)):  # trailing silence, mic-paced
+        sent.feed(np.zeros(512, dtype=np.float32))
+    finals = [v for k, v in events if k == "final"]
+    partials = [v for k, v in events if k == "partial"]
+    check("stt.pipeline-final-utterance",
+          finals and "cat" in str(finals[-1]).lower() and "talk" in str(finals[-1]).lower(),
+          finals[-1] if finals else "no final event")
+    check("stt.pipeline-live-partials", bool(partials),
+          f"{len(partials)} partial updates while speaking")
+
+
+def _gui_stage() -> int:
+    """Run the GUI checks inside a real Qt event loop under the given DISPLAY."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication
+
+    from dexiwa.cat import cat_busy, run_gui
+    from dexiwa.island import island_point
+
+    class StubCfg:
+        island_enabled = True
+        stroll_enabled = True
+        ambient_enabled = True
+
+    state: dict = {}
+    original_exec = QApplication.exec
+
+    def driver_exec(self):
+        app = QApplication.instance()
+
+        def w(named):
+            for w in QApplication.allWidgets():
+                if w.windowTitle() == named:
+                    return w
+            return None
+
+        def t_100():
+            cat, island = w("DEXIWA"), w("DEXIWA island")
+            state["cat"], state["island"] = cat, island
+            check("gui.windows-exist", cat is not None and island is not None)
+            check("gui.entrance-playing", cat.player.current == "launch-entrance",
+                  cat.player.current)
+            g = app.primaryScreen().availableGeometry()
+            state["screen"] = (g.x(), g.y(), g.width(), g.height())
+            check("gui.spawn-bottom-center",
+                  cat.x() == (g.width() - cat.width()) // 2
+                  and cat.y() == g.height() - cat.height() - 28,
+                  f"({cat.x()},{cat.y()})")
+
+        def t_1200():
+            state["frame_a"] = state["cat"].player.frame_idx
+
+        def t_1800():
+            cat = state["cat"]
+            check("gui.frames-advance-while-entrance",
+                  cat.player.current == "launch-entrance"
+                  and cat.player.frame_idx != state["frame_a"],
+                  f"{state['frame_a']} -> {cat.player.frame_idx}")
+
+        def t_2400():
+            # entrance done (~2.1 s), the greeting (2.3 s) has begun
+            cat = state["cat"]
+            check("gui.entrance-then-greeting",
+                  cat.player.current == "speaking"
+                  and cat.island.lane == "speaking"
+                  and cat.bubble_text == "hi boss!",
+                  cat.player.current)
+            island = state["island"]
+            ax, ay, aw, _ = state["screen"]
+            want = island_point(ax, ay, aw, island.width())
+            check("gui.island-top-center", (island.x(), island.y()) == want,
+                  f"is at ({island.x()},{island.y()}), want {want}")
+
+        def t_2600():
+            island = state["island"]
+            check("gui.island-visible-while-speaking", island.isVisible(),
+                  f"lane={island.model.lane}")
+
+        def t_3000():
+            # the LOOPING thinking clip (range [7,10] @9fps) — animated state
+            state["cat"].set_state("thinking")
+            state["frame_b"] = state["cat"].player.frame_idx
+
+        def t_3500():
+            cat = state["cat"]
+            check("gui.frames-advance-animated-clip",
+                  cat.player.current == "thinking"
+                  and cat.player.frame_idx != state["frame_b"],
+                  f"{state['frame_b']} -> {cat.player.frame_idx}")
+
+        def t_6600():
+            cat = state["cat"]
+            # THE freeze fix: greeting bubble (2.3 s + 4 s) has EXPIRED — the
+            # cat must be FREE again (ambient + strolls allowed).
+            check("gui.busy-released-after-speaking",
+                  not cat_busy(cat._listening_on, cat._thinking_on,
+                               cat.bubble_until, time.time())
+                  and cat.island.lane == "idle",
+                  f"lane={cat.island.lane}")
+            cat.strolls.s.next_at = time.monotonic() - 1  # poke: walk now
+            state["x0"] = cat.x()
+
+        def t_7600():
+            cat = state["cat"]
+            check("gui.stroll-moved-window", cat.x() != state["x0"],
+                  f"x {state['x0']} -> {cat.x()}")
+            cat.strolls.pause(time.monotonic())  # dexter's stay-put rule
+            cat.behaviors.calm_since = time.monotonic() - 100  # calm, eligible
+            cat.behaviors.next_ambient_at = time.monotonic()
+
+        def t_8300():
+            cat = state["cat"]
+            check("gui.ambient-life-fired",
+                  cat.player.current and cat.player.current.startswith("amb-"),
+                  cat.player.current)
+            ARTIFACTS.mkdir(exist_ok=True)
+            cat.grab().save(str(ARTIFACTS / "cat.png"))
+            state["island"].grab().save(str(ARTIFACTS / "island.png"))
+            check("gui.screenshots-saved",
+                  (ARTIFACTS / "cat.png").is_file()
+                  and (ARTIFACTS / "island.png").is_file(),
+                  str(ARTIFACTS))
+
+        for ms, fn in [(100, t_100), (1200, t_1200), (1800, t_1800),
+                       (2400, t_2400), (2600, t_2600), (3000, t_3000),
+                       (3500, t_3500), (6600, t_6600), (7600, t_7600),
+                       (8300, t_8300)]:
+            QTimer.singleShot(ms, fn)
+        QTimer.singleShot(8600, app.quit)
+        return original_exec()  # QApplication.exec is static in PyQt6
+
+    QApplication.exec = driver_exec
+    return run_gui(None, StubCfg(), use_mic=False)
+
+
+def e2e_gui() -> None:
+    print("\n== stage gui: the body (real Qt under Xvfb, xcb platform) ==")
+    if os.environ.get("DISPLAY"):
+        _gui_stage()
+        return
+    if not Path("/usr/bin/Xvfb").is_file():
+        check("gui.xvfb-available", False, "/usr/bin/Xvfb missing")
+        return
+    import subprocess
+
+    xvfb = subprocess.Popen(["Xvfb", ":57", "-screen", "0", "1280x800x24",
+                             "-nolisten", "tcp"])
+    try:
+        os.environ["DISPLAY"] = ":57"
+        _gui_stage()
+    finally:
+        xvfb.terminate()
+        xvfb.wait()
+
+
+def e2e_ollama() -> None:
+    print("\n== stage ollama: the brain loop (wire-exact harness + real curl) ==")
+    import sys as _sys
+
+    sys.path.insert(0, str(ROOT / "tests"))
+    from ollama_harness import serve
+
+    url, rec, srv = serve()
+    print(f"  harness at {url}")
+
+    def curl(args: list) -> str:
+        r = subprocess.run(["curl", "-s", *args], capture_output=True, text=True,
+                           timeout=30)
+        return r.stdout
+
+    tags = curl([f"{url}/api/tags"])
+    check("curl.api-tags-models", "qwen3.5:4b" in tags and "qwen3.5:0.8b" in tags,
+          tags[:80])
+
+    chat = curl([f"{url}/api/chat", "-X", "POST", "-H", "Content-Type: application/json",
+                 "-d", '{"model":"qwen3.5:4b","messages":[{"role":"user","content":"hi"}],'
+                       '"stream":false}'])
+    import json as _json
+
+    try:
+        parsed = _json.loads(chat)
+        check("curl.api-chat-blocking",
+              parsed["message"]["role"] == "assistant" and parsed["done"],
+              parsed["message"].get("content", "")[:40])
+    except Exception as e:
+        check("curl.api-chat-blocking", False, f"{e}: {chat[:120]}")
+
+    stream = curl([f"{url}/api/chat", "-X", "POST", "-H", "Content-Type: application/json",
+                   "-d", '{"model":"qwen3.5:4b","messages":[{"role":"user","content":"hi"}],'
+                         '"stream":true}'])
+    lines = [l for l in stream.splitlines() if l.strip()]
+    ok_stream = len(lines) >= 2 and _json.loads(lines[-1]).get("done") is True
+    check("curl.api-chat-streaming-ndjson", ok_stream,
+          f"{len(lines)} NDJSON chunks, last done="
+          f"{_json.loads(lines[-1]).get('done') if lines else '?'}")
+
+    # the real agent loop, routed through the harness
+    from dexiwa.config import get_config
+    from dexiwa.main import build_agent
+
+    with tempfile.TemporaryDirectory() as home:
+        cfg = get_config(env={"DEXIWA_HOME": home, "OLLAMA_HOST": url})
+        spoken = []
+        agent = build_agent(cfg, speak_cb=spoken.append)
+        before = len(rec.requests)
+        res = agent.handle("hello there cat")
+        check("agent.smalltalk-zero-model-calls", len(rec.requests) == before,
+              f"route={res.get('route')}, new requests={len(rec.requests) - before}")
+        check("agent.smalltalk-spoke", bool(spoken), spoken[:1])
+
+        res = agent.handle("please list the directory and tell me when you are done")
+        check("agent.tool-loop-dispatched", res.get("actions") == ["list_dir"],
+              f"actions={res.get('actions')}")
+        check("agent.final-reply-spoken", bool(res.get("spoken")),
+              res.get("spoken", ""))
+        check("agent.text-routed-to-qwen3.5:4b", rec.calls_to("qwen3.5:4b") >= 2,
+              f"{rec.calls_to('qwen3.5:4b')} brain calls")
+        check("agent.router-ran-on-small-model", rec.calls_to("qwen3.5:0.8b") >= 1,
+              f"{rec.calls_to('qwen3.5:0.8b')} router calls")
+
+        # vision: the SAME hybrid model, WITH images on the request
+        from dexiwa.perception.vision import VisionLoop
+        from dexiwa.platform.screen import png_base64
+
+        from PIL import Image
+
+        img = Image.new("RGB", (16, 16), (200, 120, 60))
+        loop = VisionLoop(agent.client, cfg.brain_model, cfg.vision_model)
+        out = loop.look(png_base64(img), "what do you see")
+        vision_calls = rec.find(lambda r: r["model"] == "qwen3.5:4b" and r["images"])
+        check("vision.routes-to-hybrid-model-with-image",
+              out.get("ok") and len(vision_calls) >= 1,
+              f"ok={out.get('ok')}, vision requests={len(vision_calls)}")
+
+    srv.shutdown()
+
+
+def e2e_app() -> None:
+    """The WHOLE app wired up: python -m dexiwa.main under Xvfb, real piper
+    TTS audio, the harness as the Ollama brain, terminal input through a
+    pty. Proves startup -> greeting (spoken, wav written) -> typed turns
+    (smalltalk + tool loop) -> clean exit."""
+    print("\n== stage app: the whole cat, wired (real TTS + harness brain) ==")
+    import signal
+    import subprocess
+
+    sys.path.insert(0, str(ROOT / "tests"))
+    from ollama_harness import serve
+
+    url, rec, srv = serve(11501)
+    xvfb = None
+    env = dict(os.environ)
+    env.update({"OLLAMA_HOST": url, "QT_QPA_PLATFORM": "xcb",
+                 "DEXIWA_HOME": tempfile.mkdtemp(prefix="dexiwa-e2e-app-")})
+    if not env.get("DISPLAY"):
+        if Path("/usr/bin/Xvfb").is_file():
+            xvfb = subprocess.Popen(["Xvfb", ":58", "-screen", "0",
+                                     "1280x800x24", "-nolisten", "tcp"])
+            env["DISPLAY"] = ":58"
+            time.sleep(1.0)
+        else:
+            check("app.xvfb-available", False, "no DISPLAY and no Xvfb")
+            srv.shutdown()
+            return
+
+    wav = Path("/tmp/dexiwa_tts.wav")
+    wav.unlink(missing_ok=True)
+    before = len(rec.requests)
+    try:
+        p = subprocess.Popen(
+            ["script", "-qec", f"{sys.executable} -m dexiwa.main", "/dev/null"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, cwd=str(ROOT), env=env)
+        time.sleep(6)  # startup: voice ensured, GUI up, greeting spoken
+        p.stdin.write(b"hello\n")
+        p.stdin.flush()
+        time.sleep(4)  # smalltalk turn: spoken through piper
+        p.stdin.write(b"please list the directory and tell me when done\n")
+        p.stdin.flush()
+        time.sleep(8)  # router -> brain -> list_dir tool -> final reply spoken
+        p.send_signal(signal.SIGINT)
+        try:
+            out = p.communicate(timeout=15)[0].decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out = p.communicate()[0].decode(errors="replace")
+    finally:
+        if xvfb is not None:
+            xvfb.terminate()
+            xvfb.wait()
+        srv.shutdown()
+
+    low = out.lower()
+    check("app.starts-and-stays-alive", "traceback" not in low,
+          (low[low.find("traceback"):][:160] if "traceback" in low else ""))
+    check("app.greeting-tts-wav-written", wav.is_file() and wav.stat().st_size > 1000,
+          f"{wav} ({wav.stat().st_size if wav.exists() else 0} bytes)")
+    check("app.terminal-input-lane", "terminal ready" in low)
+    # router(escalate) + brain round 1 (tools -> list_dir) + round 2 (final)
+    # = 3 Ollama requests; "hello" is smalltalk: ZERO model calls by design.
+    check("app.brain-turns-served", len(rec.requests) - before == 3,
+          f"{len(rec.requests) - before} ollama requests (router + 2 brain)")
+    check("app.mic-or-fallback-announced",
+          "[mic]" in low or "listening" in low)
+    # the app's own latency log proves the tool round really dispatched
+    import json as _json
+
+    log = Path(env["DEXIWA_HOME"]) / "latency.jsonl"
+    routes = []
+    if log.is_file():
+        routes = [_json.loads(line).get("route") for line in
+                  log.read_text().splitlines() if line.strip()]
+    check("app.latency-log-routes", "smalltalk" in routes and "llm" in routes,
+          str(routes))
+    tools_used = []
+    if log.is_file():
+        tools_used = [t for line in log.read_text().splitlines() if line.strip()
+                      for t in _json.loads(line).get("tools", [])]
+    check("app.tool-really-dispatched", "list_dir" in tools_used,
+          str(tools_used))
+    print(f"--- app output tail ---\n{out[-600:]}")
+
+
+def main() -> int:
+    stages = sys.argv[1:] or ["tts", "stt", "gui", "ollama", "app"]
+    table = {"tts": e2e_tts, "stt": e2e_stt, "gui": e2e_gui,
+             "ollama": e2e_ollama, "app": e2e_app}
+    for stage in stages:
+        table[stage]()
+    failed = [name for name, ok, _ in RESULTS if not ok]
+    print(f"\n== {len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed ==")
+    if failed:
+        print("FAILED: " + ", ".join(failed))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
