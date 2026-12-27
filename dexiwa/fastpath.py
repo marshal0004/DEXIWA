@@ -24,6 +24,7 @@ import re
 SPOKEN: dict[str, str] = {
     "open_app": "Opening {app}, meow!",
     "open_url": "Opening {url}, meow!",
+    "web_search": "Searching {engine} for {query}, meow!",
     "scroll": "Scrolled, meow!",
     "press_key": "Pressed {combo}, meow!",
     "type_text": "Typed it, meow!",
@@ -91,6 +92,16 @@ _RULES: list[tuple[re.Pattern, str, object]] = [
     (re.compile(
         r"^open (?P<url>(?:https?://)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/\S*)?)$"
     ), "open_url", lambda m: {"url": m.group("url")}),
+    # v9: the search lane (jiwa search() + benson templates, see
+    # tools/websearch.py). "search X", "search X on google", "google X",
+    # "youtube X" build a real engine URL and open the RIGHT browser —
+    # the live failure was "search ..." falling to open_url(youtube.com)
+    # in the default (wrong) browser. The FULL utterance is passed so the
+    # parser sees the verb + engine; it extracts both.
+    (re.compile(
+        r"^(?:search(?: for)?|look up|google|youtube|ddg|duckduckgo|bing)"
+        r" (?P<q>.{2,200})$"
+    ), "web_search", lambda m: {"query": m.group(0)}),
     (re.compile(r"^open (?P<app>[a-z0-9][a-z0-9 ._+-]{0,30})$"), "open_app", _open_args),
     (re.compile(r"^scroll (up|down)(?: (?P<n>\d{1,2}))?$"), "scroll", _scroll_args),
     (re.compile(r"^next tab$"), "press_key", lambda m: {"combo": "ctrl+tab"}),

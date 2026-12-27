@@ -51,6 +51,20 @@ try:
 except ImportError:  # stdlib-only installs
     YdotoolBackend = None  # type: ignore[assignment]
     ydotool_available = lambda *a, **k: False  # type: ignore[misc]
+try:
+    from .portal_input import (
+        PortalError,
+        PortalInputBackend,
+        is_gnome_wayland,
+        portal as portal_backend,
+        portal_supported,
+    )
+except ImportError:  # stdlib-only installs
+    PortalError = RuntimeError  # type: ignore[misc]
+    PortalInputBackend = None  # type: ignore[assignment]
+    is_gnome_wayland = lambda *a, **k: False  # type: ignore[misc]
+    portal_backend = lambda: None  # type: ignore[misc]
+    portal_supported = lambda *a, **k: False  # type: ignore[misc]
 
 __all__ = [
     "PynputActuator",
@@ -64,6 +78,11 @@ __all__ = [
     "X11Windows",
     "YdotoolBackend",
     "ydotool_available",
+    "PortalInputBackend",
+    "PortalError",
+    "portal_backend",
+    "portal_supported",
+    "is_gnome_wayland",
 ]
 
 

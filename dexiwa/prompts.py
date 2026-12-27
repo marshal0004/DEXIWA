@@ -94,6 +94,23 @@ def tool_rules(tools: list[str]) -> str:
         "- Available tools: " + ", ".join(sorted(tools)) + ".",
         "- If a task needs a dangerous action, ask first. Never fake success.",
     ]
+    # v9 lane guidance: the live failures these rules kill —
+    # "search X" landing on open_url(youtube.com) in the wrong browser, and
+    # coordinate clicks missing the target. Only added when the tool exists.
+    if "web_search" in tools:
+        lines.append(
+            "- For ANY search request ('search X', 'look up X', 'X on "
+            "google/youtube') call web_search — NEVER open_url with a bare "
+            "site URL. web_search builds the engine URL and opens the "
+            "user's browser."
+        )
+    if any(t in tools for t in ("dexter_click", "dexter_act")):
+        lines.append(
+            "- For precise pointing at things on screen ('click the X "
+            "button', 'drag X to Y') prefer dexter_click / dexter_act: "
+            "the Dexter vision-action model finds the pixel; raw click(x, y) "
+            "needs coordinates you do not have."
+        )
     return "\n".join(lines)
 
 

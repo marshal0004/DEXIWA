@@ -712,7 +712,27 @@ def _click_cmd(ctx: ToolContext, button: str) -> list[str]:
     return ["xdotool", "click", button]
 
 
-def register_desktop_tools(registry, vision=None) -> None:
+def register_desktop_tools(registry, vision=None, dexter_url: str = "") -> None:
+    # v9: the search lane (benson templates + jiwa parser) — see
+    # tools/websearch.py; the live failure it kills is "search X" landing
+    # on open_url(youtube.com) in the wrong browser.
+    from .websearch import SCHEMA as _SEARCH_SCHEMA, web_search
+
+    registry.register(
+        "web_search",
+        "Search the web: builds the real engine URL (google, duckduckgo, "
+        "youtube, amazon, github, reddit, wikipedia, bing) for the query "
+        "and opens it in the user's browser. Use this for EVERY search "
+        "request, never open_url with a bare site URL.",
+        _SEARCH_SCHEMA,
+        web_search,
+    )
+    # v9: the Dexter-1-0.8B hands (platform/dexter.py + tools/dexter.py) —
+    # registered only when a worker URL is configured (cfg.dexter_url).
+    if dexter_url:
+        from .dexter import register_dexter_tools
+
+        register_dexter_tools(registry, dexter_url)
     registry.register(
         "open_app",
         "Open an installed application by name (firefox, chromium, code...).",

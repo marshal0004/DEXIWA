@@ -20,7 +20,7 @@ Stages
 - ollama  : the full agent loop against the wire-exact local harness, with
             REAL curl commands driving it (see tests/ollama_harness.py):
             tags/streaming chat/tool dispatch/routing assertions — text AND
-            vision requests must go to qwen3.5:4b.
+            vision requests must go to qwen3.5:2b.
 
 Exit code 0 = all requested stages green. Failures print [FAIL] lines.
 """
@@ -327,11 +327,11 @@ def e2e_ollama() -> None:
         return r.stdout
 
     tags = curl([f"{url}/api/tags"])
-    check("curl.api-tags-models", "qwen3.5:4b" in tags and "qwen3.5:0.8b" in tags,
+    check("curl.api-tags-models", "qwen3.5:2b" in tags and "qwen3.5:0.8b" in tags,
           tags[:80])
 
     chat = curl([f"{url}/api/chat", "-X", "POST", "-H", "Content-Type: application/json",
-                 "-d", '{"model":"qwen3.5:4b","messages":[{"role":"user","content":"hi"}],'
+                 "-d", '{"model":"qwen3.5:2b","messages":[{"role":"user","content":"hi"}],'
                        '"stream":false}'])
     import json as _json
 
@@ -344,7 +344,7 @@ def e2e_ollama() -> None:
         check("curl.api-chat-blocking", False, f"{e}: {chat[:120]}")
 
     stream = curl([f"{url}/api/chat", "-X", "POST", "-H", "Content-Type: application/json",
-                   "-d", '{"model":"qwen3.5:4b","messages":[{"role":"user","content":"hi"}],'
+                   "-d", '{"model":"qwen3.5:2b","messages":[{"role":"user","content":"hi"}],'
                          '"stream":true}'])
     lines = [l for l in stream.splitlines() if l.strip()]
     ok_stream = len(lines) >= 2 and _json.loads(lines[-1]).get("done") is True
@@ -371,8 +371,8 @@ def e2e_ollama() -> None:
               f"actions={res.get('actions')}")
         check("agent.final-reply-spoken", bool(res.get("spoken")),
               res.get("spoken", ""))
-        check("agent.text-routed-to-qwen3.5:4b", rec.calls_to("qwen3.5:4b") >= 2,
-              f"{rec.calls_to('qwen3.5:4b')} brain calls")
+        check("agent.text-routed-to-qwen3.5:2b", rec.calls_to("qwen3.5:2b") >= 2,
+              f"{rec.calls_to('qwen3.5:2b')} brain calls")
         check("agent.router-ran-on-small-model", rec.calls_to("qwen3.5:0.8b") >= 1,
               f"{rec.calls_to('qwen3.5:0.8b')} router calls")
 
@@ -385,7 +385,7 @@ def e2e_ollama() -> None:
         img = Image.new("RGB", (16, 16), (200, 120, 60))
         loop = VisionLoop(agent.client, cfg.brain_model, cfg.vision_model)
         out = loop.look(png_base64(img), "what do you see")
-        vision_calls = rec.find(lambda r: r["model"] == "qwen3.5:4b" and r["images"])
+        vision_calls = rec.find(lambda r: r["model"] == "qwen3.5:2b" and r["images"])
         check("vision.routes-to-hybrid-model-with-image",
               out.get("ok") and len(vision_calls) >= 1,
               f"ok={out.get('ok')}, vision requests={len(vision_calls)}")

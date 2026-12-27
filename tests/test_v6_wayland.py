@@ -264,10 +264,16 @@ def test_ydotool_available_requires_binary_wayland_and_socket():
 
 
 def test_ydotool_sockets_follow_the_client_order():
+    # v9: /run/ydotool-socket (ydotool >= 1.0 + the Arch ydotool.service
+    # default) is checked FIRST after $YDOTOOL_SOCKET — it was missing, so
+    # ydotool_available() went False on the live Arch box and every click
+    # vanished into the XTEST fallback.
     env = {"YDOTOOL_SOCKET": "/custom/sock", "XDG_RUNTIME_DIR": "/run/user/1000"}
     assert ydotool_sockets(env) == [
-        "/custom/sock", "/run/user/1000/.ydotool_socket", "/tmp/.ydotool_socket",
+        "/custom/sock", "/run/ydotool-socket",
+        "/run/user/1000/.ydotool_socket", "/tmp/.ydotool_socket",
     ]
+    assert ydotool_sockets({})[0] == "/run/ydotool-socket"
 
 
 def test_make_actuator_prefers_ydotool_on_wayland(monkeypatch):

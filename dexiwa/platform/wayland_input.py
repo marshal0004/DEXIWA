@@ -75,12 +75,21 @@ class YdotoolError(RuntimeError):
 
 
 def ydotool_sockets(env: dict | None = None) -> list[str]:
-    """Socket paths ydotool would try, in the client's own order."""
+    """Socket paths ydotool would try, in the client's own order.
+
+    v9 (2026-12-27 live root cause): ydotool >= 1.0 defaults BOTH ydotoold
+    and its client to /run/ydotool-socket — which the Arch package's
+    ydotool.service uses — and that path was missing here, so
+    ydotool_available() went False on the live box, the hands fell back to
+    X11 XTEST, and every click/type into a native Wayland window (Firefox)
+    vanished. It is now first-checked (after $YDOTOOL_SOCKET, which always
+    wins when set)."""
     env = env if env is not None else dict(os.environ)
     paths = []
     override = (env.get("YDOTOOL_SOCKET") or "").strip()
     if override:
         paths.append(override)
+    paths.append("/run/ydotool-socket")           # ydotool >= 1.0 default (Arch)
     runtime = (env.get("XDG_RUNTIME_DIR") or "").strip()
     if runtime:
         paths.append(f"{runtime}/.ydotool_socket")

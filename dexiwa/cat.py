@@ -896,12 +896,31 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             v7: every input lands in conversation.txt with its SOURCE
             (heard = microphone, typed = terminal) — the mic-vs-keyboard
             distinction is exactly what the 16-thinking mystery needs.
+
+            v9 (freefall audio/utterance.py, MIT): the transcript cleaner
+            runs BEFORE any lane. "(coughing)", "[BLANK_AUDIO]" and "♪" are
+            sounds, not requests — noise-only transcripts die here, in 0ms,
+            instead of burning a 2B brain turn (2026-12-27 live log). The
+            log keeps the RAW heard text; the lanes see the cleaned one.
+            A bare stop word ("stop", "arrête", "停止") cancels the running
+            turn instead of queueing behind it.
             """
-            text = (text or "").strip()
-            if not text:
+            raw = (text or "").strip()
+            if not raw:
                 return
-            get_convo().you(text, source)
-            events.put(("heard", text))  # island: you see what was heard, always
+            get_convo().you(raw, source)
+            events.put(("heard", raw))  # island: you see what was heard, always
+            from .voice.utterance import clean_transcript, is_stop
+            cleaned = clean_transcript(raw)
+            if not cleaned:
+                get_convo().think("cleaned transcript is noise-only; ignored")
+                return
+            if is_stop(cleaned):
+                agent.cancel()  # epoch bump: the running turn unwinds quietly
+                get_convo().think("stop word: in-flight turn cancelled")
+                events.put(("say", "stopping, boss"))
+                return
+            text = cleaned
             # instant lane: zero model calls — never blocked by a busy brain
             if agent.grammar.match(text) is not None and not busy.locked():
                 events.put(("acting", True))

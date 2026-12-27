@@ -27,9 +27,9 @@ class FakeOllama:
     def __call__(self, url, body):
         self.calls.append((url, body))
         if url.endswith("/api/tags"):
-            return {"models": [{"name": "qwen3.5:4b"}, {"name": "moondream"}]}
+            return {"models": [{"name": "qwen3.5:2b"}, {"name": "moondream"}]}
         if url.endswith("/api/ps"):
-            return {"models": [{"name": "qwen3.5:4b"}]}
+            return {"models": [{"name": "qwen3.5:2b"}]}
         msg = self.script.pop(0)
         return {"message": msg, "done": True, "done_reason": "stop"}
 
@@ -49,11 +49,11 @@ class TestOllamaClient:
     def test_chat_request_shape(self):
         fake = FakeOllama([{"role": "assistant", "content": "hi"}])
         client = OllamaClient("http://127.0.0.1:11434", request=fake)
-        msg = client.chat("qwen3.5:4b", [{"role": "user", "content": "yo"}], tools=[{"type": "function", "function": {"name": "t", "parameters": {}}}], think=True)
+        msg = client.chat("qwen3.5:2b", [{"role": "user", "content": "yo"}], tools=[{"type": "function", "function": {"name": "t", "parameters": {}}}], think=True)
         assert msg["content"] == "hi"
         url, body = fake.calls[0]
         assert url == "http://127.0.0.1:11434/api/chat"
-        assert body["model"] == "qwen3.5:4b"
+        assert body["model"] == "qwen3.5:2b"
         assert body["stream"] is False
         assert body["tools"][0]["type"] == "function"
         assert body["think"] is True
@@ -80,7 +80,7 @@ class TestOllamaClient:
                 return {"message": {}, "done": True}
 
         client = OllamaClient("http://x", request=U())
-        assert client.unload("qwen3.5:4b") is True
+        assert client.unload("qwen3.5:2b") is True
 
     def test_unload_false_when_not_unloaded(self):
         class U:
@@ -92,7 +92,7 @@ class TestOllamaClient:
 
     def test_list_models(self):
         client = OllamaClient("http://x", request=FakeOllama([]))
-        assert client.list_models() == ["qwen3.5:4b", "moondream"]
+        assert client.list_models() == ["qwen3.5:2b", "moondream"]
 
     def test_http_error_raises_ollama_error(self):
         def bad(url, body):
@@ -437,11 +437,11 @@ class TestVision:
             return {"message": {"role": "assistant", "content": "a red button center"}, "done": True}
 
         client = OllamaClient("http://x", request=fake)
-        v = VisionLoop(client, "qwen3.5:4b", "moondream")
+        v = VisionLoop(client, "qwen3.5:2b", "moondream")
         res = v.look("b64data", "where is the button")
         assert res["ok"] and res["description"] == "a red button center"
         unload_calls = [c for c in calls if c[1] and c[1].get("keep_alive") == 0]
-        assert any(c[1]["model"] == "qwen3.5:4b" for c in unload_calls)  # brain unloaded
+        assert any(c[1]["model"] == "qwen3.5:2b" for c in unload_calls)  # brain unloaded
         look_calls = [c for c in calls if c[1] and c[1].get("messages") and c[1]["messages"][-1].get("images")]
         assert look_calls and look_calls[0][1]["model"] == "moondream"
         assert look_calls[0][1]["keep_alive"] == 0  # eyes expire immediately

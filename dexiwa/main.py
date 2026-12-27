@@ -48,7 +48,12 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
 
     registry = Registry()
     vision = VisionLoop(client, cfg.brain_model, cfg.vision_model)
-    register_desktop_tools(registry, vision=vision)
+    # v9: dexter_url empty = the Dexter tools stay unregistered; the config
+    # default is ws://127.0.0.1:8765/ws (the DeskDive worker's address).
+    register_desktop_tools(
+        registry, vision=vision,
+        dexter_url=str(getattr(cfg, "dexter_url", "") or ""),
+    )
     register_system_tools(registry)
     register_shell_tools(registry)
     memory = Memory(cfg.memory_path)

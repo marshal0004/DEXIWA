@@ -222,35 +222,35 @@ class FakeUnloadClient:
 class TestSlotManager:
     def test_legal_pair_unloads_complement(self):
         f = FakeUnloadClient()
-        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(f, "laya", "qwen3.5:2b", "moondream")
         r = m.ensure(["decision", "llm"])
         assert r["ok"] and sorted(r["lanes"]) == ["decision", "llm"]
         assert f.unloads == ["moondream"]  # only vision evicted
 
     def test_three_lanes_refused_fail_safe(self):
         f = FakeUnloadClient()
-        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(f, "laya", "qwen3.5:2b", "moondream")
         r = m.ensure(["decision", "llm", "vision"])
         assert r["ok"] is False and r["error"] == "too_many_lanes"
-        assert sorted(f.unloads) == ["laya", "moondream", "qwen3.5:4b"]  # all evicted
+        assert sorted(f.unloads) == ["laya", "moondream", "qwen3.5:2b"]  # all evicted
 
     def test_single_lane_ok(self):
         f = FakeUnloadClient()
-        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(f, "laya", "qwen3.5:2b", "moondream")
         assert m.ensure(["vision"])["ok"]
-        assert sorted(f.unloads) == ["laya", "qwen3.5:4b"]
+        assert sorted(f.unloads) == ["laya", "qwen3.5:2b"]
 
     def test_unknown_lanes_ignored(self):
         f = FakeUnloadClient()
-        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(f, "laya", "qwen3.5:2b", "moondream")
         assert m.ensure(["banana", "llm"])["lanes"] == ["llm"]
 
     def test_unload_error_never_raises(self):
-        m = SlotManager(FakeUnloadClient(fail_model="qwen3.5:4b"), "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(FakeUnloadClient(fail_model="qwen3.5:2b"), "laya", "qwen3.5:2b", "moondream")
         assert m.ensure(["decision"])["ok"] is True
 
     def test_current_bookkeeping(self):
-        m = SlotManager(FakeUnloadClient(), "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(FakeUnloadClient(), "laya", "qwen3.5:2b", "moondream")
         m.ensure(["decision", "vision"])
         assert m.current() == ["decision", "vision"]
 
@@ -462,7 +462,7 @@ class TestAgentFastPath:
         )
         agent.handle("what is the meaning of life")
         brain_calls = [b for b in agent.request_log.bodies
-                       if b.get("model") == "qwen3.5:4b"]
+                       if b.get("model") == "qwen3.5:2b"]
         assert brain_calls, "no brain call recorded"
         for b in brain_calls:
             assert b.get("think") is False, b
@@ -483,7 +483,7 @@ class TestAgentFastPath:
         )
         agent.handle("tell me the volume")
         brain_calls = [b for b in agent.request_log.bodies
-                       if b.get("model") == "qwen3.5:4b"]
+                       if b.get("model") == "qwen3.5:2b"]
         assert len(brain_calls) >= 2
         for b in brain_calls:
             assert b.get("think") is False, b

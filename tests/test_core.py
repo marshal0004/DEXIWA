@@ -40,10 +40,10 @@ class TestConfig:
     def test_corrupt_config_file_falls_back(self, tmp_path):
         (tmp_path / "config.json").write_text("{not json")
         cfg = get_config(env={"DEXIWA_HOME": str(tmp_path)})
-        # 2026-12-25 swap: ONE hybrid qwen3.5:4b (chat + VLM) replaces the
+        # 2026-12-25 swap: ONE hybrid qwen3.5:2b (chat + VLM) replaces the
         # qwen3:4b brain + moondream eyes pair
-        assert cfg.brain_model == "qwen3.5:4b"  # default survives
-        assert cfg.vision_model == "qwen3.5:4b"  # same hybrid weights
+        assert cfg.brain_model == "qwen3.5:2b"  # default survives
+        assert cfg.vision_model == "qwen3.5:2b"  # same hybrid weights
         assert cfg.decision_model == "qwen3.5:0.8b"
         assert cfg.num_predict == 300  # generation cap: no runaway CoT
 

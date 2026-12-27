@@ -408,16 +408,36 @@ def _wayland_uinput_backend() -> "YdotoolBackend | None":  # noqa: F821
     return None
 
 
+def _portal_backend():
+    """The shared GNOME portal RemoteDesktop backend (v9): every reference
+    repo's GNOME Wayland path — no daemon, no root, layout-aware typing,
+    pointer confirmation. None when not a GNOME Wayland box / python3-gi
+    missing; the actuator then degrades to ydotool, then XTEST. The SAME
+    instance is shared with the Dexter tools (frames + input).
+    """
+    try:
+        from .portal_input import portal
+
+        return portal()
+    except Exception:
+        return None
+
+
 def make_actuator() -> "PynputActuator | None":
     """Build the real actuator, or None on a machine without input control.
 
-    None means: no X display (headless test box, pure Wayland without
-    ydotool) or pynput missing — the desktop tools then fall back to their
-    subprocess paths. On a Wayland session with the ydotoold socket up, the
-    backend is ydotool (uinput) instead of XTEST so native Wayland windows
-    receive clicks and keys.
+    v9 priority (the reference-repo consensus): GNOME portal
+    RemoteDesktop first (opensky/freefall/DeskDive/divemakeup/opendive all
+    inject through the portal on GNOME Wayland — none uses ydotool there),
+    then ydotool's uinput, then XTEST. The portal backend starts lazily on
+    the first real event, so building the actuator never blocks on the
+    consent dialog; if sharing is refused, its methods raise and the
+    desktop tools fall back to their subprocess paths.
     """
     try:
+        portal = _portal_backend()
+        if portal is not None:
+            return PynputActuator(backend=portal)
         wayland = _wayland_uinput_backend()
         if wayland is not None:
             return PynputActuator(backend=wayland)

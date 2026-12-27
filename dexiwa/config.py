@@ -40,12 +40,12 @@ def _ollama_url_from_env(env: dict) -> str:
 @dataclass
 class Config:
     ollama_url: str = "http://127.0.0.1:11434"
-    # qwen3.5:4b is the 2026-12-25 swap the user asked for: ONE hybrid model
-    # with chat + VLM in the same weights, replacing the qwen3:4b (brain) +
-    # moondream (eyes) pair. One model resident = no VRAM swap, no reload
-    # latency, and screenshots go through the same /api/chat call.
-    brain_model: str = "qwen3.5:4b"         # big brain (chat + tools + VLM)
-    vision_model: str = "qwen3.5:4b"        # eyes (same hybrid weights)
+    # v9 (2026-12-27): the user swapped the brain DOWN to qwen3.5:2b — half
+    # the resident weight of the 4B, and the planner half of the new pair:
+    # qwen3.5:2b (planner/chat/tools) + Dexter-1-0.8B (VLA hands, see
+    # dexter_url). Pull with: ollama pull qwen3.5:2b
+    brain_model: str = "qwen3.5:2b"         # planner brain (chat + tools)
+    vision_model: str = "qwen3.5:2b"        # eyes (grounding; same weights)
     num_predict: int = 300          # hard generation cap: no more minute-long CoT
     brain_timeout_s: float = 90.0    # v8 watchdog: one brain call max; stalled/slow
                                     # streams become an apology, not eternal thinking
@@ -69,6 +69,20 @@ class Config:
     ambient_enabled: bool = True       # idle behaviors: coffee/reading/phone/glasses + sit/sleep (Dexter port)
     stroll_enabled: bool = True        # the cat walks across the screen on its own (X11; auto-detected)
     island_enabled: bool = True        # top-bar status island: shows what you said + what the cat is doing
+
+    # ---- v9: the Dexter-1-0.8B hands (DeskDive engine/dexter contract) ----
+    # The VLA pointer model the user picked to control the laptop "perfectly
+    # and with accuracy": qwen3.5:2b plans, Dexter-1-0.8B points. Served by
+    # the DeskDive worker (engine/dexter, `python -m deskdive_dexter
+    # --model-dir ... --device cuda:0`) or the upstream Steelman-Labs/dexter
+    # server, speaking the v106 binary websocket protocol at this URL.
+    dexter_url: str = "ws://127.0.0.1:8765/ws"
+    dexter_max_seconds: float = 30.0    # one drive() may run at most this long
+    dexter_max_actions: int = 60       # hard cap on applied action bursts
+    # The browser named searches/URLs open in when the utterance does not
+    # name one ("" = xdg-open default). The 2026-12-27 live failure: asked
+    # for Firefox, got the default browser (Chromium).
+    web_browser: str = "firefox"
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

@@ -8,7 +8,7 @@ Covers the root causes verified against the user's Arch log:
 3. New input was dropped ("one thing at a time, boss") — Agent.cancel()
    epoch barge-in; handle returns route "cancelled" quietly.
 4. num_predict cap + /no_think soft switch on every brain call (wire level).
-5. Hybrid qwen3.5:4b: SlotManager allows {decision,llm,vision} when
+5. Hybrid qwen3.5:2b: SlotManager allows {decision,llm,vision} when
    brain==vision; VisionLoop skips the VRAM swap and keeps the model warm.
 6. Arabic smalltalk no longer wakes the 4B brain (chitchat vocabulary).
 7. The status island (dexiwa.island) and Dexter's ambient/stroll life
@@ -186,14 +186,14 @@ class TestBrainWireContract:
 
     def test_num_predict_cap_on_every_brain_call(self):
         bodies = self._run_brain()
-        brain = [b for b in bodies if b.get("model") == "qwen3.5:4b"]
+        brain = [b for b in bodies if b.get("model") == "qwen3.5:2b"]
         assert brain
         for b in brain:
             assert b.get("options", {}).get("num_predict") == 300, b
 
     def test_no_think_soft_switch_in_system_prompt(self):
         bodies = self._run_brain()
-        brain = [b for b in bodies if b.get("model") == "qwen3.5:4b"]
+        brain = [b for b in bodies if b.get("model") == "qwen3.5:2b"]
         sys = brain[0]["messages"][0]["content"]
         assert "/no_think" in sys
         # think:false is pinned wire-level in test_fastpath.py
@@ -218,23 +218,23 @@ class FakeUnloadClient:
 
 class TestHybridSlots:
     def test_hybrid_three_lanes_are_two_models(self):
-        # qwen3.5:4b serves llm AND vision: {decision,llm,vision} is legal
+        # qwen3.5:2b serves llm AND vision: {decision,llm,vision} is legal
         f = FakeUnloadClient()
-        m = SlotManager(f, "qwen3.5:0.8b", "qwen3.5:4b", "qwen3.5:4b")
+        m = SlotManager(f, "qwen3.5:0.8b", "qwen3.5:2b", "qwen3.5:2b")
         r = m.ensure(["decision", "llm", "vision"])
         assert r["ok"] is True
         assert f.unloads == []  # nothing to evict: only 2 distinct models
 
     def test_hybrid_single_lane_never_unloads_itself(self):
         f = FakeUnloadClient()
-        m = SlotManager(f, "qwen3.5:0.8b", "qwen3.5:4b", "qwen3.5:4b")
+        m = SlotManager(f, "qwen3.5:0.8b", "qwen3.5:2b", "qwen3.5:2b")
         m.ensure(["llm"])
         assert f.unloads == ["qwen3.5:0.8b"]  # router evicted, brain kept
 
     def test_distinct_models_still_refuse_three(self):
         # frame condition: old 3-distinct-model policy unchanged
         f = FakeUnloadClient()
-        m = SlotManager(f, "laya", "qwen3.5:4b", "moondream")
+        m = SlotManager(f, "laya", "qwen3.5:2b", "moondream")
         r = m.ensure(["decision", "llm", "vision"])
         assert r["ok"] is False and r["error"] == "too_many_lanes"
 
@@ -258,7 +258,7 @@ class TestHybridVision:
 
     def test_hybrid_no_swap_and_stays_warm(self):
         c, calls = self._vision_client()
-        v = VisionLoop(c, "qwen3.5:4b", "qwen3.5:4b")
+        v = VisionLoop(c, "qwen3.5:2b", "qwen3.5:2b")
         r = v.look("b64png", "what is on screen?")
         assert r["ok"] and r["description"] == "a screen with a terminal"
         assert calls["unload"] == []          # no VRAM swap: same weights

@@ -45,6 +45,7 @@ from .slots import SlotManager
 from .latency import LatencyLog, now as _now
 from .smalltalk import is_smalltalk, reply_for
 from .convo import get_convo
+from .voice.utterance import clean_transcript  # v9: freefall's cleaner
 import re as _re
 import time as _time
 
@@ -164,6 +165,16 @@ class Agent:
             confirm=confirm,
             backend="headless",
             spawn=self._real_spawn,
+            state={
+                "web_browser": str(getattr(cfg, "web_browser", "") or ""),
+                # v9: the Dexter tools read their budget from ctx.state
+                "dexter_url": str(getattr(cfg, "dexter_url", "") or ""),
+                "dexter_max_seconds": float(getattr(cfg, "dexter_max_seconds", 30.0)),
+                "dexter_max_actions": int(getattr(cfg, "dexter_max_actions", 60)),
+                # v9: liveness for long-running tools — False once this turn
+                # is cancelled (barge-in / stop word), so Dexter stops mid-drive
+                "alive": lambda: self._epoch == self._turn_epoch,
+            },
         )
 
     # -- dependencies injected as callables; _real_run/_real_spawn real --
@@ -320,6 +331,15 @@ class Agent:
         clocks = {"wake": _now()}
         self._turn_epoch = self._epoch
         escalated = False  # instant lane failed -> brain takes over (RC-2)
+        # -- Layer 0 (v9): freefall's transcript cleaner. Whisper writes
+        # non-speech as bracketed text -- "(coughing)", "[BLANK_AUDIO]",
+        # "♪" -- and dictated brackets must survive ("search for (2024)").
+        # Cleaning runs BEFORE any lane so noise never wakes the 2B brain
+        # (2026-12-27 live log: a cough got a full brain turn).
+        text = clean_transcript(str(text or ""))
+        if not text:
+            get_convo().route("noise (cleaned)", _now() - clocks["wake"])
+            return {"spoken": "", "actions": [], "route": "noise"}
         try:
             # -- Layer 0a: smalltalk, zero model calls (hello in 0ms, not
             # minutes — live complaint 2026-12-25; Dive Makeup micro-command

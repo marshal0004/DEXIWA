@@ -200,8 +200,8 @@ class TestSttDefaults:
 
     def test_vision_and_text_route_to_the_same_hybrid_model(self):
         cfg = Config()
-        assert cfg.brain_model == "qwen3.5:4b"
-        assert cfg.vision_model == "qwen3.5:4b"
+        assert cfg.brain_model == "qwen3.5:2b"
+        assert cfg.vision_model == "qwen3.5:2b"
 
 
 class TestModelsPathHelpers:

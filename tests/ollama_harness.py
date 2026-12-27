@@ -14,7 +14,7 @@ same contract dexiwa/ollama_client.py is verified against):
 Why: the machine running these tests has no GPU/no real Ollama, so the
 agent loop is exercised against this harness, INCLUDING over real curl
 requests. verify.sh on the TARGET machine runs the same flows against the
-REAL Ollama (qwen3.5:4b) with real curl commands.
+REAL Ollama (qwen3.5:2b) with real curl commands.
 
 Scripted replies (deterministic, keyed on message content):
 - chitchat prompt  -> "Meow, hello boss!"
@@ -25,7 +25,7 @@ Scripted replies (deterministic, keyed on message content):
 - anything else    -> a plain short reply
 
 Every request is recorded (model, message count, tools?, images?, stream?)
-so E2E can assert ROUTING (text and vision both go to qwen3.5:4b).
+so E2E can assert ROUTING (text and vision both go to qwen3.5:2b).
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MODELS = ["qwen3.5:4b", "qwen3.5:0.8b"]
+MODELS = ["qwen3.5:2b", "qwen3.5:0.8b"]
 
 
 def _reply_for(messages: list, has_tools: bool = False) -> dict:
