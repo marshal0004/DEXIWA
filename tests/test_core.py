@@ -11,17 +11,20 @@ CLOSE = "</" + "think>"
 
 
 class TestConfig:
-    def test_defaults_and_paths(self):
-        cfg = get_config(env={"HOME": "/tmp/dexhome"})
+    def test_defaults_and_paths(self, tmp_path):
+        # v12 hermetic: a fresh tmp_path per run — the old hardcoded
+        # /tmp/dexhome kept state from previous verify.sh runs (a stale
+        # config.json there flipped defaults) and produced env-only failures.
+        cfg = get_config(env={"HOME": str(tmp_path)})
         assert cfg.ollama_url == "http://127.0.0.1:11434"
         assert cfg.db_path.endswith("dexiwa.db")
-        assert cfg.data_dir == "/tmp/dexhome/.local/share/dexiwa"
+        assert cfg.data_dir == str(tmp_path / ".local/share/dexiwa")
         assert cfg.max_tool_rounds >= 1
 
-    def test_dexiwa_home_override(self):
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dx1"})
-        assert cfg.data_dir == "/tmp/dx1"
-        assert cfg.db_path == "/tmp/dx1/dexiwa.db"
+    def test_dexiwa_home_override(self, tmp_path):
+        cfg = get_config(env={"DEXIWA_HOME": str(tmp_path)})
+        assert cfg.data_dir == str(tmp_path)
+        assert cfg.db_path == str(tmp_path / "dexiwa.db")
 
     def test_ollama_host_env(self):
         cfg = get_config(env={"OLLAMA_HOST": "http://192.168.1.5:11434"})

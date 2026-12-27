@@ -3,6 +3,7 @@ latency (M4), and Agent wiring (M5). Contract-first: every test encodes a
 line of the module docstring specs."""
 
 import json
+import tempfile
 
 from dexiwa.agent import Agent
 from dexiwa.config import get_config
@@ -280,7 +281,7 @@ class TestLatency:
 # ---------- M5: Agent wiring ----------
 
 def make_agent(script, confirm=lambda q: True, cfg_extra=None, decision_content=None):
-    cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa2"})
+    cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa2-")})
     cfg.max_tool_rounds = 3
     for k, v in (cfg_extra or {}).items():
         setattr(cfg, k, v)
@@ -426,7 +427,7 @@ class TestAgentFastPath:
     def test_default_status_cb_is_noop_not_crash(self):
         # Agent built without status_cb (all pre-existing call sites) must
         # keep working: the default is a silent noop, never a crash.
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa2"})
+        cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa2-")})
         cfg.max_tool_rounds = 3
         cfg.fast_path = False
 

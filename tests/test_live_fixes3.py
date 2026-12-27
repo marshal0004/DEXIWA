@@ -18,6 +18,7 @@ Covers the root causes verified against the user's Arch log:
 from __future__ import annotations
 
 import random
+import tempfile
 
 import pytest
 
@@ -163,7 +164,7 @@ class TestBrainWireContract:
             return {"message": {"role": "assistant", "content": "ok"},
                     "done": True, "done_reason": "stop"}
 
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa3"})
+        cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa3-")})
         cfg.fast_path = False
         cfg.decision_model = ""
         client = OllamaClient("http://x", request=req)

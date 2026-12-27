@@ -1,6 +1,7 @@
 """Tests for Ollama client, agent loop, speech, vision (Modules 3-4)."""
 
 import pytest
+import tempfile
 
 from dexiwa.agent import Agent
 from dexiwa.config import get_config
@@ -109,7 +110,7 @@ class TestOllamaClient:
 
 
 def make_agent(script, confirm=lambda q: True, mem_hits=None):
-    cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
+    cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa-")})
     cfg.max_tool_rounds = 3
     cfg.decision_model = ""  # these tests exercise the big-brain lane only
     fake = FakeOllama(script)
@@ -149,7 +150,7 @@ class TestAgentLoop:
     def test_streamed_first_sentence_spoken_early(self):
         # jiwa/Freefall pattern: the first complete sentence is spoken
         # DURING generation; only the remainder is spoken at the end.
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
+        cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa-")})
         cfg.max_tool_rounds = 3
         cfg.decision_model = ""
         chunks = [
@@ -185,7 +186,7 @@ class TestAgentLoop:
 
     def test_stream_no_sentence_no_early_speak(self):
         # no terminator before done -> nothing early, one speak at the end
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
+        cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa-")})
         cfg.max_tool_rounds = 3
         cfg.decision_model = ""
         chunks = [
@@ -303,12 +304,12 @@ class TestAgentLoop:
         def dead(url, body):
             raise OllamaError("cannot reach")
 
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxa"})
+        cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxa-")})
         client = OllamaClient("http://x", request=dead)
         registry = Registry()
         register_system_tools(registry)
         spoken = []
-        agent = Agent(cfg, client, registry, Memory("/tmp/dxa/m.json"), None, None, lambda q: True, speak_cb=spoken.append)
+        agent = Agent(cfg, client, registry, Memory(tempfile.mkdtemp(prefix="dxam-") + "/m.json"), None, None, lambda q: True, speak_cb=spoken.append)
         res = agent.handle("open the pod bay doors hal")
         assert "brain is not answering" in res["spoken"]
         assert res["actions"] == []

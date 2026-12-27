@@ -24,6 +24,7 @@ Four root causes from the live log, each pinned here:
    OllamaClient.stream_chat now has a wall-clock deadline (default 90 s).
 """
 
+import tempfile
 import time
 
 import pytest
@@ -224,7 +225,8 @@ class TestNoiseGate:
     def test_noise_turn_makes_zero_model_calls(self):
         """The live failure: 'Ah' burned a 10-30 s 4B turn. Now: route
         'noise', zero client calls, nothing spoken."""
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxv8"})
+        home = tempfile.mkdtemp(prefix="dxv8-")
+        cfg = get_config(env={"DEXIWA_HOME": home})
         cfg.max_tool_rounds = 2
         cfg.decision_model = ""
         calls = []
@@ -240,7 +242,7 @@ class TestNoiseGate:
             def look(self, b64, q):
                 return {"ok": True, "description": "x"}
 
-        agent = Agent(cfg, client, Registry(), Memory("/tmp/dxv8m.json"),
+        agent = Agent(cfg, client, Registry(), Memory(home + "/m.json"),
                       None, VisionStub(), lambda q: True,
                       speak_cb=spoken.append)
         res = agent.handle("(coughing)")
@@ -283,7 +285,7 @@ class TestWatchdog:
     def test_build_agent_passes_config_budget(self):
         from dexiwa.main import build_agent
 
-        cfg = get_config(env={"DEXIWA_HOME": "/tmp/dxv8b"})
+        cfg = get_config(env={"DEXIWA_HOME": tempfile.mkdtemp(prefix="dxv8b-")})
         cfg.brain_timeout_s = 33.0
         agent = build_agent(cfg)
         assert agent.client.timeout == 33.0
