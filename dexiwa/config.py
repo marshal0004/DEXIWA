@@ -84,6 +84,21 @@ class Config:
     # for Firefox, got the default browser (Chromium).
     web_browser: str = "firefox"
 
+    # ---- v10: the cloud brain (failover chain) ----
+    # "" = auto: every provider with an API key in the env (Groq, Google,
+    # OpenRouter, GLM, MiniMax, custom) in that order, local Ollama LAST
+    # (offline fallback). An explicit comma list fixes the priority, e.g.
+    # "groq,google,local" or "local" (local-only, v9 behavior). Keys live
+    # ONLY in env vars, never in this file: GROQ_API_KEY, GOOGLE_API_KEY
+    # (or GEMINI_API_KEY), OPENROUTER_API_KEY, GLM_API_KEY, MINIMAX_API_KEY,
+    # or DEXIWA_CLOUD_URL+KEY+MODEL for any OpenAI-compatible endpoint.
+    brain_providers: str = ""
+
+    # ---- v10: optional Bearer key for a REMOTE Dexter server ----
+    # DEXIWA_API_KEY/DEXTER_API_KEY env wins over this field. For the
+    # local DeskDive worker leave it empty.
+    dexter_key: str = ""
+
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")
 

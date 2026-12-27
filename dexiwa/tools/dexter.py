@@ -35,6 +35,8 @@ def _settings(ctx: ToolContext) -> dict:
         "url": str(state.get("dexter_url") or _DEFAULT_URL),
         "max_seconds": float(state.get("dexter_max_seconds") or _DEFAULT_MAX_SECONDS),
         "max_actions": int(state.get("dexter_max_actions") or _DEFAULT_MAX_ACTIONS),
+        # v10: Bearer key for a remote/hosted Dexter server ("" = local)
+        "key": str(state.get("dexter_key") or ""),
     }
 
 
@@ -155,6 +157,7 @@ def _run_drive(ctx: ToolContext, instruction: str,
         settings["url"],
         max_seconds=settings["max_seconds"],
         max_actions=settings["max_actions"],
+        key=settings.get("key") or "",
     )
     try:
         result = hands.drive(instruction, frame_source, apply,

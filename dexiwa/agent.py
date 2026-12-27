@@ -171,6 +171,9 @@ class Agent:
                 "dexter_url": str(getattr(cfg, "dexter_url", "") or ""),
                 "dexter_max_seconds": float(getattr(cfg, "dexter_max_seconds", 30.0)),
                 "dexter_max_actions": int(getattr(cfg, "dexter_max_actions", 60)),
+                # v10: Bearer key for a remote/hosted Dexter server ("" = the
+                # local DeskDive worker, no auth)
+                "dexter_key": str(getattr(cfg, "dexter_key", "") or ""),
                 # v9: liveness for long-running tools — False once this turn
                 # is cancelled (barge-in / stop word), so Dexter stops mid-drive
                 "alive": lambda: self._epoch == self._turn_epoch,

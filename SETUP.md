@@ -15,7 +15,42 @@ pip install sherpa-onnx sounddevice numpy python-xlib pynput mss pillow \
             piper-tts pytest pyflakes
 ```
 
-## 3. Ollama models (the brain and the eyes are ONE model)
+## 3. The brain — cloud (v10, 0 GB) or local (v9)
+
+### 3a. Cloud brain with failover — 0 GB disk, recommended on this box
+
+Get one or more FREE API keys and export them in the shell/venv you run
+dexiwa from:
+
+| Provider | Key env | Default model | Free tier |
+| --- | --- | --- | --- |
+| Groq | `GROQ_API_KEY` (console.groq.com) | llama-3.3-70b-versatile | generous RPM |
+| Google AI Studio | `GOOGLE_API_KEY` (aistudio.google.com → Get API key) | gemini-2.0-flash (SEES images — the eyes) | ~15 RPM / 1500 req/day |
+| OpenRouter | `OPENROUTER_API_KEY` (openrouter.ai) | deepseek/deepseek-chat-v3-0324:free | free models, weekly churn |
+| GLM | `GLM_API_KEY` (open.bigmodel.cn) | glm-4-flash | free flash tier |
+| MiniMax | `MINIMAX_API_KEY` (platform.minimaxi.chat) | MiniMax-M2 | trial credits |
+| any OpenAI-compatible | `DEXIWA_CLOUD_URL`+`_KEY`+`_MODEL` | yours | yours |
+
+```bash
+export GROQ_API_KEY="gsk_..."
+export GOOGLE_API_KEY="AIza..."
+```
+
+The cat then plans on the cloud (fast failover if a provider errors /
+rate-limits: next one answers, last-good one is tried first) and the local
+Ollama stays only as the OFFLINE last resort. In cloud mode you can reclaim
+the local brain disk:
+
+```bash
+ollama rm qwen3.5:2b   # optional: -3 GB; keep it if you want offline fallback
+```
+
+Model ids are env-overridable (`GROQ_MODEL`, `GOOGLE_MODEL`, ... plus
+`*_VISION_MODEL` for image-capable variants); provider priority via the
+`brain_providers` field in `~/.local/share/dexiwa/config.json`
+(e.g. `"groq,google,local"`). Keys are env-only — never written to files.
+
+### 3b. Local-only brain (the v9 default; works offline)
 
 ```bash
 ollama pull qwen3.5:2b    # chat + VLM in one set of weights (required)

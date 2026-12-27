@@ -14,9 +14,11 @@ is unchanged and stays testable without audio hardware.
 
 from __future__ import annotations
 
+import os
 import sys
 
 from .agent import Agent
+from .brain_router import BrainRouter, providers_from_env
 from .cat import has_display
 from .config import get_config
 from .convo import get_convo, init_convo
@@ -42,8 +44,30 @@ def detect_backend() -> str:
 def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     """Assemble the full agent. Pure wiring; safe to call headless."""
     # v8: the watchdog budget from config (cfg.brain_timeout_s, default 90)
-    client = OllamaClient(cfg.ollama_url,
-                           timeout=float(getattr(cfg, "brain_timeout_s", 90.0)))
+    local = OllamaClient(cfg.ollama_url,
+                          timeout=float(getattr(cfg, "brain_timeout_s", 90.0)))
+    # v10: the cloud brain — free API providers with automatic failover
+    # (Groq / Google AI Studio / OpenRouter / GLM / MiniMax / any
+    # OpenAI-compatible endpoint), local Ollama as the LAST resort. No
+    # API key in the env -> the chain is empty and the plain v9 local
+    # client is used, byte-for-byte the old behavior.
+    cloud, use_local = providers_from_env(
+        dict(os.environ),
+        order=str(getattr(cfg, "brain_providers", "") or ""))
+    if cloud:
+        client = BrainRouter(
+            cloud, local=local if use_local else None,
+            timeout=float(getattr(cfg, "brain_timeout_s", 90.0)))
+        print(f"[brain] cloud mode: {client.describe()}"
+              + ("" if use_local else " (local ollama EXCLUDED)"))
+        if not use_local:
+            print("[brain] local fallback disabled by brain_providers order")
+    else:
+        client = local
+    # v10: a remote/hosted Dexter server (wss://) needs its Bearer key;
+    # DEXTER_API_KEY in the env wins over the config file field.
+    if not str(getattr(cfg, "dexter_key", "") or "").strip():
+        cfg.dexter_key = (os.environ.get("DEXTER_API_KEY") or "").strip()
     from .tools.registry import Registry
 
     registry = Registry()
@@ -183,19 +207,46 @@ def run_check(cfg) -> int:
     client = OllamaClient(cfg.ollama_url)
     ok = True
     print("== DEXIWA environment check ==")
+    # ---- v10: the cloud brain (free API providers with failover) ----
+    cloud, use_local = providers_from_env(
+        dict(os.environ),
+        order=str(getattr(cfg, "brain_providers", "") or ""))
+    cloud_ok = False
+    if cloud:
+        router = BrainRouter(cloud, local=None,
+                              timeout=min(30.0, float(getattr(cfg, "brain_timeout_s", 90.0))))
+        print(f"[ok] cloud brain: {router.describe()}")
+        print(f"     vision line: {router.vision_line()}")
+        try:
+            msg = router.chat(
+                "check", [{"role": "user", "content": "Reply with exactly one word: ok"}],
+                options={"num_predict": 8})
+            print(f"[ok] cloud brain replied: {str(msg.get('content', ''))[:40]}")
+            cloud_ok = True
+        except OllamaError as e:
+            print(f"[!!] every cloud provider failed: {str(e)[:160]}")
+            ok = False
+    else:
+        print("[info] cloud brain OFF (no API key in env) — local ollama only")
     if client.is_alive():
         print(f"[ok] Ollama at {cfg.ollama_url}")
         try:
             models = client.list_models()
             print(f"     models: {', '.join(models) or '(none!)'}")
-            if cfg.brain_model not in models:
+            if cfg.brain_model not in models and not cloud_ok:
                 print(f"[!!] brain model '{cfg.brain_model}' NOT pulled (ollama pull {cfg.brain_model})")
                 ok = False
-            if cfg.vision_model not in models:
-                print(f"[warn] vision model '{cfg.vision_model}' missing (ollama pull {cfg.vision_model})")
+            elif cfg.brain_model not in models:
+                print(f"[info] local model '{cfg.brain_model}' absent — cloud brain is the planner,"
+                      f" local is only the offline fallback")
+            if cfg.vision_model not in models and not any(p.vision_model for p in cloud):
+                print(f"[warn] vision model '{cfg.vision_model}' missing and no cloud vision model —"
+                      f" the eyes will fail (ollama pull {cfg.vision_model}")
         except OllamaError as e:
             print(f"[!!] tags failed: {e}")
             ok = False
+    elif cloud_ok:
+        print(f"[info] Ollama not reachable at {cfg.ollama_url} — fine in cloud mode")
     else:
         print(f"[!!] Ollama NOT reachable at {cfg.ollama_url} (start it: ollama serve)")
         ok = False
@@ -272,8 +323,13 @@ def main(argv=None) -> int:
     # to conversation.txt in the current directory AND (for the previously
     # invisible events) the terminal.
     convo = init_convo(cfg)
+    _cloud, _ = providers_from_env(
+        dict(os.environ),
+        order=str(getattr(cfg, "brain_providers", "") or ""))
+    cloud_note = ("on (" + ", ".join(p.name for p in _cloud) + ")") if _cloud else "off"
     convo.sys(
         f"dexiwa starting: backend={detect_backend()} brain={cfg.brain_model} "
+        f"cloud={cloud_note} "
         f"mic={'off' if '--no-mic' in argv else 'on'} "
         f"headless={headless}"
     )

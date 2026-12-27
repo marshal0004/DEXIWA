@@ -7,6 +7,40 @@
 set -u
 cd "$(dirname "$0")"
 
+echo "== 0. cloud brain keys (v10 failover chain) =="
+CLOUD=""
+for spec in "GROQ_API_KEY:groq" "GOOGLE_API_KEY:google" "GEMINI_API_KEY:google" \
+            "OPENROUTER_API_KEY:openrouter" "GLM_API_KEY:glm" "ZHIPU_API_KEY:glm" \
+            "MINIMAX_API_KEY:minimax"; do
+  var="${spec%%:*}"; name="${spec##*:}"
+  if printenv "$var" >/dev/null 2>&1 && [ -n "$(printenv "$var")" ]; then
+    echo "[ok] $name enabled ($var)"
+    CLOUD=1
+  fi
+done
+if [ -n "$CLOUD" ] && command -v python3 >/dev/null; then
+  python3 - <<'PY' 2>/dev/null || true
+import os
+from dexiwa.brain_router import BrainRouter, providers_from_env
+from dexiwa.ollama_client import OllamaError
+providers, _ = providers_from_env(dict(os.environ))
+if not providers:
+    raise SystemExit
+router = BrainRouter(providers, local=None, timeout=30)
+try:
+    msg = router.chat("check", [{"role": "user",
+                                   "content": "Reply with exactly one word: meow"}],
+                       options={"num_predict": 8})
+    print(f"[ok] cloud brain replied: {str(msg.get('content', ''))[:60]}"
+          f" (winner: {router._order[0].name})")
+except OllamaError as e:
+    print(f"[!!] every cloud provider failed: {str(e)[:180]}")
+PY
+fi
+if [ -z "$CLOUD" ]; then
+  echo "[info] cloud brain OFF — no API key in env; the cat thinks on the local qwen3.5:2b"
+fi
+
 echo "== 1. lint (pyflakes) =="
 python3 -m pyflakes dexiwa/ || { echo "LINT FAILED"; exit 1; }
 
@@ -41,12 +75,17 @@ echo "== 4. REAL Ollama, real curl: the brain is there =="
 if curl -fsS "$BASE/api/tags" >/dev/null 2>&1; then
     curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:2b" \
         && echo "[ok] qwen3.5:2b is pulled (brain + eyes in one model)" \
-        || echo "[!!] qwen3.5:2b NOT pulled — run: ollama pull qwen3.5:2b"
+        || { [ -n "${CLOUD:-}" ] && echo "[info] qwen3.5:2b NOT pulled — cloud brain is the planner, local is the offline fallback" \
+             || echo "[!!] qwen3.5:2b NOT pulled — run: ollama pull qwen3.5:2b"; }
     curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:0.8b" \
         && echo "[ok] qwen3.5:0.8b router is pulled (fast lane)" \
         || echo "[warn] qwen3.5:0.8b NOT pulled — the fast router will escalate (ollama pull qwen3.5:0.8b)"
 else
-    echo "[!!] Ollama NOT reachable at $BASE (start it: ollama serve)"
+    if [ -n "${CLOUD:-}" ]; then
+        echo "[info] Ollama NOT reachable at $BASE — fine in cloud mode (local is only the offline fallback)"
+    else
+        echo "[!!] Ollama NOT reachable at $BASE (start it: ollama serve)"
+    fi
 fi
 
 echo "== 5. REAL Ollama, real curl: text chat through qwen3.5:2b =="
@@ -55,6 +94,8 @@ reply=$(curl -fsS "$BASE/api/chat" -H 'Content-Type: application/json' -d \
   2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message",{}).get("content",""))' 2>/dev/null || true)
 if [ -n "$reply" ]; then
     echo "[ok] text chat replied: ${reply:0:60}"
+elif [ -n "${CLOUD:-}" ]; then
+    echo "[info] local text chat skipped/failed — cloud mode is verified in section 0"
 else
     echo "[!!] text chat failed — check 'ollama serve' and the model above"
 fi
@@ -80,6 +121,8 @@ PY
 )
 if [ -n "$reply" ]; then
     echo "[ok] vision chat replied: ${reply:0:60}"
+elif [ -n "${CLOUD:-}" ]; then
+    echo "[info] local vision chat skipped/failed — in cloud mode the eyes route to a vision provider (google gemini) or stay local"
 else
     echo "[!!] vision chat failed — qwen3.5:2b must be the VLM-capable build"
 fi

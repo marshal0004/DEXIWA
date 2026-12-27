@@ -109,13 +109,28 @@ class Socket:
             pass
 
 
-def _dial(url: str, open_timeout: float = 5.0) -> Socket:
+def _dial(url: str, open_timeout: float = 5.0, key: str = "") -> Socket:
+    """Connect to a v106 server. `key` (v10) adds a Bearer Authorization
+    header — the remote/hosted Steelman-Labs server path (wss://...);
+    the local DeskDive worker needs none."""
     from websockets.sync.client import connect
 
     if url.rstrip("/").endswith(":8765") and "/ws" not in url:
         url = url.rstrip("/") + "/ws"  # DeskDive: "/" becomes "/ws"
+    headers = {"Authorization": f"Bearer {key}"} if key else None
     try:
-        return Socket(connect(url, open_timeout=open_timeout))
+        return Socket(connect(url, open_timeout=open_timeout,
+                               additional_headers=headers))
+    except TypeError:  # websockets < 13 called it extra_headers
+        try:
+            return Socket(connect(url, open_timeout=open_timeout,
+                                  extra_headers=headers))
+        except TypeError:
+            if key:
+                raise DexterError(
+                    "this websockets version cannot send the Dexter API key —"
+                    " pip install -U websockets")
+            return Socket(connect(url, open_timeout=open_timeout))
     except Exception as exc:
         raise DexterError(f"Cannot reach the Dexter worker at {url}: {exc}") from exc
 
@@ -242,10 +257,11 @@ class DexterHands:
     """
 
     def __init__(self, url: str, *, max_seconds: float = 30.0,
-                 max_actions: int = 60) -> None:
+                 max_actions: int = 60, key: str = "") -> None:
         self.url = str(url or "").strip()
         self.max_seconds = float(max_seconds)
         self.max_actions = int(max_actions)
+        self.key = str(key or "").strip()  # v10: remote/hosted server auth
 
     # ---- session management (DeskDive acquire/open) ----
 
@@ -269,7 +285,7 @@ class DexterHands:
         return self._open(view, jpeg, sid)
 
     def _open(self, view: dict, jpeg: bytes, sid: str) -> tuple[Socket, dict]:
-        socket = _dial(self.url)
+        socket = _dial(self.url, key=self.key)
         try:
             socket.send({
                 "type": "config",
@@ -487,10 +503,10 @@ def _obs_state(last_state: dict | None) -> list:
     ]
 
 
-def dexter_available(url: str) -> bool:
+def dexter_available(url: str, key: str = "") -> bool:
     """True when the v106 worker answers a config handshake. Cheap probe."""
     try:
-        socket = _dial(url, open_timeout=1.5)
+        socket = _dial(url, open_timeout=1.5, key=key)
     except DexterError:
         return False
     try:

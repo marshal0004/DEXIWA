@@ -34,12 +34,36 @@ no API keys, no streaming — everything runs on your machine.
 
 ```bash
 ./setup.sh          # installs system tools + pip deps + suggests ollama pulls
-ollama pull qwen3.5:2b     # the planner brain+eyes model
-ollama pull qwen3.5:0.8b  # optional fast router
 pip install -e '.[dexter]' # websockets+msgpack: the Dexter-1 v106 hands client
 python -m dexiwa.main --check   # all green = ready
 bash verify.sh             # full chain: curl + unit + live E2E
 ```
+
+### The brain — cloud (v10, 0 GB) or local (v9)
+
+Export ONE or more free API keys and the cat's planner+vision move to the
+cloud with automatic failover (Groq -> Google AI Studio -> OpenRouter ->
+GLM -> MiniMax -> local Ollama as the offline last resort):
+
+```bash
+export GROQ_API_KEY="..."     # console.groq.com — llama-3.3-70b-versatile
+export GOOGLE_API_KEY="..."   # aistudio.google.com — gemini-2.0-flash (sees images: the EYES)
+```
+
+No keys set = the local v9 behavior (qwen3.5:2b on Ollama):
+
+```bash
+ollama pull qwen3.5:2b     # the planner brain+eyes model (local mode)
+ollama pull qwen3.5:0.8b  # optional fast router
+```
+
+Cloud mode needs ZERO brain disk — you can `ollama rm` the local models
+and keep the ~3 GB. Per-provider model overrides: `GROQ_MODEL`,
+`GOOGLE_MODEL`, `OPENROUTER_MODEL`, `GLM_MODEL`, `MINIMAX_MODEL` (+
+`*_VISION_MODEL`); any OpenAI-compatible endpoint via `DEXIWA_CLOUD_URL`+
+`DEXIWA_CLOUD_KEY`+`DEXIWA_CLOUD_MODEL`; priority order via the
+`brain_providers` config field (e.g. "groq,google,local"). Keys live in
+env vars only, never in config.json.
 
 ### The Dexter-1 hands (v9)
 
@@ -50,6 +74,21 @@ The cat's precise pointer control runs as a separate worker: clone
 (health: http://127.0.0.1:8765/healthz). qwen3.5:2b plans, Dexter-1-0.8B
 drives the pointer. Without the worker the cat falls back to the
 portal/ydotool hands.
+
+**Disk reality (measured):** the worker venv needs ~7 GB (torch 2.10 CUDA
+stack) + 4.4 GB model = ~11.5 GB steady. If you don't have that:
+
+1. run cloud brain + portal/ydotool hands only (0 GB — covers open apps /
+sites / search / typing / volume / vision-click);
+2. host the worker's venv+model on a USB drive (GPU still works — it loads
+   into VRAM at start, startup is just slower);
+3. ask Steelman Labs (steelmanlabs.com — join the waitlist / contact) for
+   the hosted Dexter API: then `dexter_url` = the `wss://...` endpoint they
+give you + `DEXTER_API_KEY` in the env, and `dexter_key` carries the
+Bearer auth (v10) — zero local GPU/disk for the hands.
+
+Without Dexter, bash+ydotool cover most desktop-pet tasks; only precise
+in-app clicking/dragging needs the VLA.
 
 ## The fast layer (v0.2)
 
@@ -160,9 +199,12 @@ original Dexter project.
 
 ## Hardware expectations (i5 / 16GB / 4GB VRAM)
 
-- Voice reply: ~3-8s with thinking off
-- Vision look-and-report: no VRAM swap anymore (one hybrid model), so a look
-  costs one qwen3.5:2b call — seconds, not tens of seconds
+- Voice reply: ~3-8s local (qwen3.5:2b); ~1-3s cloud mode (70B-class API)
+- Vision look-and-report: local = one qwen3.5:2b call (seconds); cloud =
+  one gemini-2.0-flash call (~1-3s, free tier)
 - STT: whisper-base decodes a short command in well under a second on CPU
 - First-try click precision: ~80-90% on simple screens (verify-retry loop
   improves this)
+- Dexter-1 VLA steps: a 4090 does ~200 ms/frame; expect ~0.5-1 s/frame on
+  the RTX 2050 — click/scroll tasks work, fast gesture sequences may
+  drop frames
