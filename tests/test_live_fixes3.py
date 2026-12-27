@@ -265,7 +265,9 @@ class TestHybridVision:
         assert calls["unload"] == []          # no VRAM swap: same weights
         assert calls["chat"][0]["keep_alive"] == "30m"  # stays resident
         assert calls["chat"][0]["images"] == ["b64png"]
-        assert calls["chat"][0]["options"] == {"num_predict": 300}
+        # v12.2: num_ctx rides on vision calls too (image tokens eat the
+        # same context window; localdive _payload pattern)
+        assert calls["chat"][0]["options"] == {"num_predict": 300, "num_ctx": 8192}
 
     def test_distinct_eyes_still_swap(self):
         # frame condition: moondream-era behavior unchanged
@@ -274,7 +276,9 @@ class TestHybridVision:
         v.look("b64png", "what is on screen?")
         assert calls["unload"] == ["qwen3:4b"]
         assert calls["chat"][0]["keep_alive"] == 0
-        assert calls["chat"][0]["options"] is None
+        # v12.2: distinct eyes send the same options shape as hybrid (the
+        # expire-immediately contract above is what stays distinct-eyes)
+        assert calls["chat"][0]["options"] == {"num_predict": 300, "num_ctx": 8192}
 
 
 # ---------------------------------------------------------------- M6: Arabic chitchat
@@ -294,7 +298,8 @@ class TestArabicChitchat:
 
     def test_router_answers_arabic_on_chitchat_lane(self):
         class FakeClient:
-            def chat(self, model, messages, think=None, keep_alive="30m"):
+            def chat(self, model, messages, think=None, keep_alive="30m",
+                     options=None):  # v12.2: num_ctx rides on router calls
                 return {"content": "تمام! مياو"}
 
         class FakeRegistry:

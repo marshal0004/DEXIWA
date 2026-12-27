@@ -118,6 +118,65 @@ else
     echo "[!!] text chat failed — check 'ollama serve' and the model above"
 fi
 
+echo "== 5b. REAL agent payload vs REAL model context (v12.2) =="
+# The 2026-12-27 live failure: EVERY llm-lane turn died with HTTP 400
+# "the prompt is longer than the context length" while sections 5/6 stayed
+# green -- they send toy prompts with NO tools and NO system prompt. This
+# check sends the REAL brain payload (system + every tool schema) with the
+# configured num_ctx, exactly as agent.py does.
+ctx_probe=$(python3 - <<'PY' 2>/dev/null || true
+import json, os, urllib.request, urllib.error
+from dexiwa.config import get_config
+from dexiwa.prompts import system_prompt
+from dexiwa.tools.registry import Registry
+from dexiwa.tools.desktop import register_desktop_tools
+from dexiwa.tools.shell import register_shell_tools
+from dexiwa.tools.system import register_system_tools
+
+cfg = get_config()
+registry = Registry()
+register_desktop_tools(registry, vision=None,
+                       dexter_url=str(getattr(cfg, "dexter_url", "") or ""))
+register_system_tools(registry)
+register_shell_tools(registry)
+body = {
+    "model": cfg.brain_model,
+    "stream": False,
+    "think": False,
+    "messages": [
+        {"role": "system", "content": system_prompt(registry.tool_names())},
+        {"role": "user", "content": "Reply with exactly one word: meow"},
+    ],
+    "tools": registry.schemas(),
+    "options": {"num_predict": 8, "num_ctx": cfg.num_ctx},
+}
+base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+if not base.startswith("http"):
+    base = "http://" + base
+req = urllib.request.Request(base + "/api/chat",
+                             data=json.dumps(body).encode(),
+                             headers={"Content-Type": "application/json"},
+                             method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=300) as r:
+        reply = str(json.loads(r.read().decode())
+                    .get("message", {}).get("content", ""))[:40]
+        print(f"ok num_ctx={cfg.num_ctx} tools={len(registry.tools)} "
+              f"replied: {reply}")
+except urllib.error.HTTPError as e:
+    detail = e.read().decode(errors="replace")[:160]
+    print(f"HTTP {e.code}: {detail}")
+except OSError as e:
+    print(f"unreachable: {e}")
+PY
+)
+case "$ctx_probe" in
+    ok*)  echo "[ok] real brain payload fits the model context — $ctx_probe" ;;
+    HTTP*) echo "[!!] REAL PAYLOAD REJECTED BY OLLAMA — $ctx_probe"
+           echo "     raise num_ctx in ~/.local/share/dexiwa/config.json (or slim the tools)" ;;
+    *)    echo "[info] Ollama not reachable — payload-vs-context check skipped" ;;
+esac
+
 echo "== 6. REAL Ollama, real curl: VISION through the same qwen3.5:2b =="
 reply=$(python3 - <<'PY' 2>/dev/null || true
 import base64, io, json, subprocess, os, sys

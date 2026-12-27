@@ -71,7 +71,10 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     from .tools.registry import Registry
 
     registry = Registry()
-    vision = VisionLoop(client, cfg.brain_model, cfg.vision_model)
+    # v12.2: VisionLoop shares the brain's num_ctx (image tokens eat the
+    # same context window; localdive _payload pattern).
+    vision = VisionLoop(client, cfg.brain_model, cfg.vision_model,
+                        num_ctx=int(getattr(cfg, "num_ctx", 8192) or 8192))
     # v9: dexter_url empty = the Dexter tools stay unregistered; the config
     # default is ws://127.0.0.1:8765/ws (the DeskDive worker's address).
     register_desktop_tools(

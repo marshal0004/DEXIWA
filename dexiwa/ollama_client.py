@@ -327,19 +327,31 @@ class OllamaClient:
         except OllamaError:
             return False
 
-    def warm(self, model: str, keep_alive: str = "30m") -> bool:
+    def warm(self, model: str, keep_alive: str = "30m",
+             num_ctx: int | None = None) -> bool:
         """Pre-load a model so the FIRST real reply is not a cold load
         (GBs from disk, tens of seconds on a laptop). One-token chat call;
         best-effort, never raises. Pattern from localdive providers/ollama.py
-        :81-101 (/api/ps check before load)."""
+        :81-101 (/api/ps check before load).
+
+        v12.2: num_ctx rides on the LOAD request too (localdive's load
+        pattern, pinned by their test_ollama_brain.py: load["options"]
+        ["num_ctx"] == 4096) so the runner is born at the context the brain
+        calls will ask for -- otherwise the first real call must reload the
+        model mid-turn (the "stuck Ollama answers requests for the context
+        it has loaded and hangs on every other one" failure localdive's
+        server_loads() guards against)."""
         try:
             if model in self.loaded_models():
                 return True
+            options: dict = {"num_predict": 1}
+            if num_ctx:
+                options["num_ctx"] = int(num_ctx)
             self.chat(
                 model,
                 [{"role": "user", "content": "hi"}],
                 keep_alive=keep_alive,
-                options={"num_predict": 1},
+                options=options,
             )
             return True
         except OllamaError:

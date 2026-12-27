@@ -47,6 +47,22 @@ class Config:
     brain_model: str = "qwen3.5:2b"         # planner brain (chat + tools)
     vision_model: str = "qwen3.5:2b"        # eyes (grounding; same weights)
     num_predict: int = 300          # hard generation cap: no more minute-long CoT
+    # v12.2 (2026-12-27 live failure: EVERY llm-lane turn died with
+    # "HTTP 400 ... the prompt is longer than the context length currently
+    # available to the model"): DEXIWA's real payload — system prompt +
+    # 29 tool schemas — measures ~3.6-4.8k tokens BEFORE any history, but
+    # Ollama serves the model at its LOADED context (default 4096) unless
+    # the request says otherwise. num_ctx is now sent on EVERY brain call
+    # (agent.py _chat), so the first call LOADS the model at this context
+    # — the localdive providers/ollama.py:191-204 _payload pattern (their
+    # tests pin `options.num_ctx` on every request INCLUDING the load).
+    # 8192 = localdive's default for the same qwen3.5 family; a 2B model's
+    # KV cache at 8k fits a 4GB card next to the weights. Tune down if
+    # Ollama spills to CPU too hard; up if you raise the tool count.
+    num_ctx: int = 8192
+    ctx_margin: int = 256            # tokens reserved inside num_ctx for the
+                                     # chat template + safety (budget = num_ctx
+                                     # - num_predict - ctx_margin)
     brain_timeout_s: float = 90.0    # v8 watchdog: one brain call max; stalled/slow
                                     # streams become an apology, not eternal thinking
     stt_model: str = "stt-whisper-base"  # opensky's verified default class (was tiny)

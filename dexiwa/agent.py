@@ -46,6 +46,7 @@ from .latency import LatencyLog, now as _now
 from .smalltalk import is_smalltalk, reply_for
 from .convo import get_convo
 from .voice.utterance import clean_transcript  # v9: freefall's cleaner
+import json as _json
 import re as _re
 import time as _time
 
@@ -93,6 +94,35 @@ def _is_non_speech(text: str) -> bool:
         # brain handle them. Only unpronounceable fragments die here.
         return t not in ("ok", "no", "hi", "yo", "go", "up", "do")
     return " " not in t and t in _MICRO_FILLERS  # a lone "ah"
+
+
+# ---- v12.2: the context budget (live failure 2026-12-27) ----
+# Every llm-lane turn died with HTTP 400 "the prompt is longer than the
+# context length currently available to the model" while instant/
+# smalltalk lanes worked: the real payload (system + 29 tool schemas,
+# measured ~3.6-4.8k tokens) meets a model that Ollama loaded at its
+# default 4096 context. Fix: (1) num_ctx on EVERY call -- localdive
+# providers/ollama.py:191-204 _payload() pattern -- so the first call
+# LOADS the runner at cfg.num_ctx; (2) a proactive token budget that
+# trims OLD history before the call; (3) one bounded retry that shrinks
+# history when the server still answers 400.
+
+#: Ollama's overflow wording (checked against the 2026-12-27 live log:
+#: "the prompt is longer than the context length currently available to
+#: the model; shorten the prompt, adjust the...").
+_CTX_OVERFLOW_RX = _re.compile(
+    r"prompt is longer|context length|context window", _re.IGNORECASE
+)
+
+#: cheap token estimate. qwen BPE runs ~4 chars/token on PROSE but
+#: only ~3 on JSON (tool schemas: every quote/brace/colon is token-dense
+#: -- measured live: the 14.3k-char fixed payload really costs ~4.7k
+#: tokens, which is why a 4096 runner 400'd while chars/4 claimed it
+#: fit). len//3 is therefore the CONSERVATIVE direction everywhere:
+#: slight over-estimate on prose just trims history a little early;
+#: under-estimating the JSON fixed part is what shipped the v12.1 bug.
+def _est_tokens(text: str) -> int:
+    return max(1, len(text) // 3)
 
 
 class Cancelled(Exception):
@@ -152,6 +182,7 @@ class Agent:
             registry, threshold=float(getattr(cfg, "decision_threshold", 0.75)),
             enabled=bool(getattr(cfg, "fast_path", True)) and bool(getattr(cfg, "decision_model", "")),
             keep_alive=getattr(cfg, "decision_keep_alive", "30m"),
+            num_ctx=int(getattr(cfg, "num_ctx", 8192) or 8192),
         ) if registry else None
         self.slots = SlotManager(
             client,
@@ -266,7 +297,117 @@ class Agent:
         thinking block (live failure 2026-12-24). Streaming + early first-
         sentence speech is the jiwa/Freefall pattern: the cat starts talking
         while generation is still running. num_predict caps generation so a
-        runaway reply can never take minutes (live failure 2026-12-25)."""
+        runaway reply can never take minutes (live failure 2026-12-25).
+
+        v12.2: num_ctx rides on EVERY call (the model LOADS at that context
+        -- localdive _payload pattern), old history is trimmed to the token
+        budget first, and a context-overflow 400 gets ONE shrinking retry
+        (live failure 2026-12-27: every llm turn 400'd against a 4096
+        runner while the payload alone measures ~4k tokens)."""
+        self._trim_history_to_budget()
+        options = self._brain_options()
+        try:
+            return self._stream_brain(options)
+        except OllamaError as e:
+            if not _CTX_OVERFLOW_RX.search(str(e)):
+                raise
+            if not self._shrink_for_retry():
+                raise  # nothing shrinkable (fresh session): re-raise -> apology
+            get_convo().think("ctx overflow: shrunk history, retrying once")
+            return self._stream_brain(options)
+
+    def _brain_options(self) -> dict:
+        """Options for EVERY brain call (localdive ollama.py:191-204
+        _payload: num_ctx + num_predict always present, so the runner is
+        loaded at cfg.num_ctx by the very first call and never swaps).
+        The cloud lane only maps num_predict -> max_tokens (brain_router
+        _build_body), so num_ctx stays local-only by construction."""
+        options: dict = {}
+        if getattr(self.cfg, "num_predict", 0):
+            options["num_predict"] = int(self.cfg.num_predict)
+        num_ctx = int(getattr(self.cfg, "num_ctx", 0) or 0)
+        if num_ctx > 0:
+            options["num_ctx"] = num_ctx
+        return options
+
+    def _ctx_budget(self) -> int:
+        """Tokens of room for history inside num_ctx after the generation
+        cap and the template margin. 0 = no budgeting (num_ctx unset).
+        Floor at 0: a misconfigured tiny num_ctx degrades to 'no history
+        room', never a negative budget."""
+        num_ctx = int(getattr(self.cfg, "num_ctx", 0) or 0)
+        if num_ctx <= 0:
+            return 0
+        margin = int(getattr(self.cfg, "ctx_margin", 256) or 0)
+        gen = int(getattr(self.cfg, "num_predict", 0) or 0)
+        return max(0, num_ctx - gen - margin)
+
+    def _fixed_tokens(self) -> int:
+        """Estimated tokens of the per-call FIXED part: system prompt +
+        tool schemas (recomputed per call -- tools can register late,
+        e.g. the vision tool main.py adds after the Agent is built)."""
+        sysp = system_prompt(
+            self.registry.tool_names(),
+            no_think=bool(getattr(self.cfg, "no_think_tag", True)),
+        )
+        tools_json = _json.dumps(self.registry.schemas(), ensure_ascii=False)
+        return _est_tokens(sysp) + _est_tokens(tools_json)
+
+    def _trim_history_to_budget(self) -> None:
+        """Proactive context budget: while system+tools+history would not
+        leave room for generation inside num_ctx, drop the bulkiest OLD
+        message (past-turn tool results first -- they are big and stale).
+        NEVER touches the current turn (everything after the last user
+        message); a current turn that alone overflows is the 400-retry's
+        job, not this one's."""
+        budget = self._ctx_budget()
+        if budget <= 0 or not self.history:
+            return
+        fixed = self._fixed_tokens()
+        last_user = -1
+        for i, m in enumerate(self.history):
+            if m.get("role") == "user":
+                last_user = i
+        while fixed + sum(
+            _est_tokens(str(m.get("content", ""))) for m in self.history
+        ) > budget:
+            if last_user <= 0:
+                break  # only the current turn left -- nothing legal to drop
+            cut = 0
+            for i in range(last_user):  # prefer a fat old tool result
+                if self.history[i].get("role") == "tool":
+                    cut = i
+                    break
+            else:
+                cut = 0  # oldest message of a past turn
+            dropped = self.history.pop(cut)
+            last_user -= 1
+            get_convo().think(
+                f"ctx budget: dropped old {dropped.get('role')} message")
+
+    def _shrink_for_retry(self) -> bool:
+        """Emergency shrink after a context-overflow 400: delete every
+        PAST turn and compress current-turn tool results to 120 chars.
+        True when something changed (a retry might now fit); False when
+        there is nothing to shrink (fresh session -- re-raise instead)."""
+        last_user = -1
+        for i, m in enumerate(self.history):
+            if m.get("role") == "user":
+                last_user = i
+        changed = False
+        if last_user > 0:
+            del self.history[:last_user]
+            changed = True
+        for m in self.history:
+            content = str(m.get("content", ""))
+            if m.get("role") == "tool" and len(content) > 120:
+                m["content"] = content[:117] + "..."
+                changed = True
+        return changed
+
+    def _stream_brain(self, options: dict):
+        """The wire call itself (kept separate from _chat so the 400-retry
+        wraps ONLY this, never the budget math)."""
         msgs = (
             [{"role": "system", "content": system_prompt(
                 self.registry.tool_names(),
@@ -277,14 +418,6 @@ class Agent:
         self._stream_buf = ""
         self._stream_spoke = False
         self._stream_first_sentence = ""
-        options: dict = {}
-        if getattr(self.cfg, "num_predict", 0):
-            options["num_predict"] = int(self.cfg.num_predict)
-        if getattr(self.cfg, "num_ctx", 0):
-            # bounded context = bounded prefill on CPU (localdive ollama.py
-            # :172-188 sends num_ctx on every call; Freefall keeps prompts
-            # small for the same reason)
-            options["num_ctx"] = int(self.cfg.num_ctx)
         return self.client.stream_chat(
             self.cfg.brain_model,
             msgs,

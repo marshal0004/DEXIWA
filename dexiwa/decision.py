@@ -179,6 +179,7 @@ class DecisionRouter:
         max_words: int = 25,
         enabled: bool = True,
         keep_alive: str = "30m",
+        num_ctx: int = 8192,
     ):
         self.client = client
         self.model = decision_model
@@ -187,6 +188,11 @@ class DecisionRouter:
         self.max_words = max_words
         self.enabled = enabled
         self.keep_alive = keep_alive  # router is tiny: keep it WARM, no cold reloads
+        # v12.2: same context on router calls as on brain calls -- if the
+        # small model is ever the same family/weights, the loaded runner
+        # never thrashes between two contexts (localdive _payload pattern:
+        # every request of a model carries the same num_ctx).
+        self.num_ctx = int(num_ctx)
         self.lane = "decision"  # this module itself runs on the decision lane
 
     def decide(self, text: str) -> dict:
@@ -214,6 +220,7 @@ class DecisionRouter:
                     [{"role": "user", "content": _CHITCHAT_PROMPT.format(text=t[:200])}],
                     think=False,
                     keep_alive=getattr(self, "keep_alive", "30m"),
+                    options={"num_ctx": self.num_ctx},
                 )
                 reply = final_answer(str(msg.get("content", "")))
             except OllamaError:
@@ -231,6 +238,7 @@ class DecisionRouter:
                     tools=", ".join(self._allowed_tools()), text=t[:400])}],
                 think=False,
                 keep_alive=getattr(self, "keep_alive", "30m"),
+                options={"num_ctx": self.num_ctx},
             )
         except OllamaError as e:
             return {"route": "escalate", "confidence": 0.0,

@@ -477,10 +477,13 @@ class BrainRouter:
     def unload(self, model: str) -> bool:
         return self.local.unload(model) if self.local is not None else False
 
-    def warm(self, model: str, keep_alive: str = "30m") -> bool:
+    def warm(self, model: str, keep_alive: str = "30m",
+             num_ctx: int | None = None) -> bool:
         if self.local is None:
             return True  # cloud needs no warming
-        return self.local.warm(model, keep_alive)
+        # v12.2: num_ctx passthrough so a local warm loads the runner at
+        # the context the brain calls will use (localdive load pattern).
+        return self.local.warm(model, keep_alive, num_ctx=num_ctx)
 
     def describe(self) -> str:
         bits = [f"{p.name}:{p.model_for(False)}" for p in self._order]

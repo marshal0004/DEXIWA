@@ -58,10 +58,17 @@ def look_prompt(question: str) -> str:
 
 
 class VisionLoop:
-    def __init__(self, client: OllamaClient, brain_model: str, vision_model: str):
+    def __init__(self, client: OllamaClient, brain_model: str, vision_model: str,
+                 num_ctx: int = 8192):
         self.client = client
         self.brain = brain_model
         self.eyes = vision_model
+        # v12.2: image tokens count toward the SAME context as text -- a
+        # 1920x1080 screenshot costs ~1-3k tokens on qwen's vision encoder.
+        # num_ctx rides on every vision call so the hybrid model is never
+        # asked to fit prompt + image + answer inside a stale 4096 runner
+        # (localdive _payload pattern; same value as the brain lane).
+        self.num_ctx = int(num_ctx)
 
     def look(self, b64_png: str, question: str) -> dict:
         hybrid = self.brain == self.eyes  # qwen3.5:4b chat+VLM: same weights
@@ -77,7 +84,9 @@ class VisionLoop:
                 # distinct eyes (moondream era): expire immediately, brain
                 # reloads on its next call.
                 images=[b64_png],
-                options=({"num_predict": 300} if hybrid else None),
+                # v12.2: same options on hybrid and distinct-eyes calls --
+                # image tokens eat context either way (localdive _payload).
+                options={"num_predict": 300, "num_ctx": self.num_ctx},
             )
             desc = strip_thinking(str(msg.get("content", "")))
             desc = re.sub(r"\s+", " ", desc).strip()
@@ -118,7 +127,7 @@ class VisionLoop:
                 think=False,
                 keep_alive="30m",  # the hybrid model stays resident
                 images=[b64],
-                options={"num_predict": ANSWER_TOKENS},
+                options={"num_predict": ANSWER_TOKENS, "num_ctx": self.num_ctx},
             )
         except OllamaError as e:
             return Point(*shot.origin, found=False, note=str(e))

@@ -198,7 +198,8 @@ def _router(reply_content="Meow! Hello!", fail=False):
     class FakeClient:
         def __init__(self):
             self.chat_calls = []
-        def chat(self, model, messages, think=None, keep_alive="30m"):
+        def chat(self, model, messages, think=None, keep_alive="30m",
+                 options=None):  # v12.2: the router now sends num_ctx too
             self.chat_calls.append(messages[0]["content"][:30])
             if fail:
                 from dexiwa.ollama_client import OllamaError
@@ -241,7 +242,8 @@ class TestChitchatRoute:
     def test_tool_request_still_acts_path(self):
         # frame condition: non-chitchat behavior unchanged
         class FakeClient:
-            def chat(self, model, messages, think=None, keep_alive="30m"):
+            def chat(self, model, messages, think=None, keep_alive="30m",
+                     options=None):  # v12.2: num_ctx rides on router calls
                 return {"content": '{"confidence": 0.95, "tool": "battery_status",'
                                    ' "args": {}, "needs": []}'}
 
