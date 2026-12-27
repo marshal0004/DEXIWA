@@ -18,7 +18,7 @@ pip install sherpa-onnx sounddevice numpy python-xlib pynput mss pillow \
 ## 3. Ollama models (the brain and the eyes are ONE model)
 
 ```bash
-ollama pull qwen3.5:4b    # chat + VLM in one set of weights (required)
+ollama pull qwen3.5:2b    # chat + VLM in one set of weights (required)
 ollama pull qwen3.5:0.8b   # tiny fast router (recommended; keeps replies snappy)
 ollama serve               # or enable the systemd service
 ```
@@ -55,7 +55,7 @@ bash verify.sh
 
 Runs, in order: pyflakes, the 316 headless unit tests, the environment
 self-check, REAL curl checks against your Ollama (tags, text chat, VISION
-chat with a generated image — all through qwen3.5:4b), the voice/STT model
+chat with a generated image — all through qwen3.5:2b), the voice/STT model
 files, and the live E2E suite (`tests/e2e_live.py`: real piper synthesis,
 real whisper-base transcription, real GUI under Xvfb with the entrance /
 island / stroll / ambient checks, the full agent loop, and the whole app

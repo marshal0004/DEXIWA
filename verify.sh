@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fresh-clone verifier: runs the whole check chain from a clean state.
 #
-# On the user's machine this curls the REAL Ollama (qwen3.5:4b) for text AND
-# vision, checks the voice/STT model files, runs the headless unit tests and
+# On the user's machine this curls the REAL Ollama (qwen3.5:2b) for text AND
+# vision, checks the Dexter-1-0.8B worker (the v9 hands), the voice/STT model files, runs the headless unit tests and
 # the live E2E suite (real piper + real whisper-base + real GUI).
 set -u
 cd "$(dirname "$0")"
@@ -17,15 +17,17 @@ echo "== 2b. Wayland eyes/hands (v6) =="
 command -v grim >/dev/null && echo "[ok] grim (compositor screenshots)" \
     || echo "[!!] grim MISSING — on Wayland the cat is BLIND (sudo pacman -S grim)"
 if command -v ydotool >/dev/null; then
-    if pgrep -x ydotoold >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/.ydotool_socket" ]; then
+    if pgrep -x ydotoold >/dev/null 2>&1 \
+        || [ -S "/run/ydotool-socket" ] \
+        || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/.ydotool_socket" ]; then
         echo "[ok] ydotool + daemon (keyboard/mouse into native Wayland apps)"
     else
         echo "[!!] ydotool installed but ydotoold NOT running —"
-        echo "     run: systemctl --user enable --now ydotoold"
+        echo "     Arch: sudo systemctl enable --now ydotool  (system unit ydotool.service)"
     fi
 else
     echo "[!!] ydotool MISSING — typing into native Wayland apps will fail"
-    echo "     run: sudo pacman -S ydotool && systemctl --user enable --now ydotoold"
+    echo "     run: sudo pacman -S ydotool && sudo systemctl enable --now ydotool"
 fi
 
 echo "== 3. environment self-check =="
@@ -37,9 +39,9 @@ case "$BASE" in http*) ;; *) BASE="http://$BASE" ;; esac
 
 echo "== 4. REAL Ollama, real curl: the brain is there =="
 if curl -fsS "$BASE/api/tags" >/dev/null 2>&1; then
-    curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:4b" \
-        && echo "[ok] qwen3.5:4b is pulled (text + vision in one model)" \
-        || echo "[!!] qwen3.5:4b NOT pulled — run: ollama pull qwen3.5:4b"
+    curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:2b" \
+        && echo "[ok] qwen3.5:2b is pulled (brain + eyes in one model)" \
+        || echo "[!!] qwen3.5:2b NOT pulled — run: ollama pull qwen3.5:2b"
     curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:0.8b" \
         && echo "[ok] qwen3.5:0.8b router is pulled (fast lane)" \
         || echo "[warn] qwen3.5:0.8b NOT pulled — the fast router will escalate (ollama pull qwen3.5:0.8b)"
@@ -47,9 +49,9 @@ else
     echo "[!!] Ollama NOT reachable at $BASE (start it: ollama serve)"
 fi
 
-echo "== 5. REAL Ollama, real curl: text chat through qwen3.5:4b =="
+echo "== 5. REAL Ollama, real curl: text chat through qwen3.5:2b =="
 reply=$(curl -fsS "$BASE/api/chat" -H 'Content-Type: application/json' -d \
-  '{"model":"qwen3.5:4b","messages":[{"role":"user","content":"Reply with exactly one word: meow"}],"stream":false,"think":false}' \
+  '{"model":"qwen3.5:2b","messages":[{"role":"user","content":"Reply with exactly one word: meow"}],"stream":false,"think":false}' \\
   2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message",{}).get("content",""))' 2>/dev/null || true)
 if [ -n "$reply" ]; then
     echo "[ok] text chat replied: ${reply:0:60}"
@@ -57,14 +59,14 @@ else
     echo "[!!] text chat failed — check 'ollama serve' and the model above"
 fi
 
-echo "== 6. REAL Ollama, real curl: VISION through the same qwen3.5:4b =="
+echo "== 6. REAL Ollama, real curl: VISION through the same qwen3.5:2b =="
 reply=$(python3 - <<'PY' 2>/dev/null || true
 import base64, io, json, subprocess, os, sys
 from PIL import Image
 buf = io.BytesIO()
 Image.new("RGB", (64, 64), (200, 120, 60)).save(buf, format="PNG")
 b64 = base64.b64encode(buf.getvalue()).decode()
-body = json.dumps({"model": "qwen3.5:4b", "stream": False, "think": False,
+body = json.dumps({"model": "qwen3.5:2b", "stream": False, "think": False,
                    "messages": [{"role": "user", "content": "What color is this square? One word.",
                                   "images": [b64]}]})
 base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
@@ -79,7 +81,16 @@ PY
 if [ -n "$reply" ]; then
     echo "[ok] vision chat replied: ${reply:0:60}"
 else
-    echo "[!!] vision chat failed — qwen3.5:4b must be the VLM-capable build"
+    echo "[!!] vision chat failed — qwen3.5:2b must be the VLM-capable build"
+fi
+
+echo "== 6b. Dexter-1-0.8B worker: the v9 hands =="
+if curl -fsS http://127.0.0.1:8765/healthz >/dev/null 2>&1; then
+    echo "[ok] Dexter v106 worker alive (ws://127.0.0.1:8765/ws)"
+else
+    echo "[warn] Dexter worker NOT running — the cat falls back to portal/ydotool hands"
+    echo "       start: cd DeskDive/engine/dexter && .venv/bin/python -m deskdive_dexter \\"
+    echo "               --model-dir <Dexter-1-0.8B snapshot> --device cuda:0"
 fi
 
 echo "== 7. the voice files are on disk =="

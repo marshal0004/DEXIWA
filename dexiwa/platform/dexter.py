@@ -41,7 +41,6 @@ lazily; a machine without them simply gets "Dexter unavailable".
 from __future__ import annotations
 
 import io
-import os
 import re
 import threading
 import time

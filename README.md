@@ -5,11 +5,12 @@ desktop, with a Jiwa-style agent loop for full computer control. No cloud,
 no API keys, no streaming — everything runs on your machine.
 
 ```
-     qwen3.5:4b  (brain AND eyes, Ollama — one hybrid model, chat+VLM)
+     qwen3.5:2b  (planner brain AND eyes, Ollama)   Dexter-1-0.8B (VLA hands,
+     ws://127.0.0.1:8765/ws — DeskDive engine/dexter worker)
           ↑↓  tool calls
    agent loop  ↔  20 tools (apps, mouse, keys, windows, files, shell, volume, vision)
           ↑                          ↑
-   sherpa-onnx whisper-base (ears)  same qwen3.5:4b (eyes: screenshot → text)
+   sherpa-onnx whisper-base (ears)  same qwen3.5:2b (eyes: screenshot → text)
           ↑                          ↑
         mic (silero VAD)        mss/scrot screenshot
           ↓
@@ -23,7 +24,7 @@ no API keys, no streaming — everything runs on your machine.
 | Body | `dexiwa/cat.py` | Real Dexter sprites (25 webp clips, 39 animations parsed from the original bundle), frameless always-on-top overlay, drag-to-move, speech bubble, tray icon |
 | Brain | `dexiwa/agent.py` | Think→act→speak loop, tool-call round trips, memory injection, guardrails |
 | Hands | `dexiwa/tools/` | 20 Linux desktop tools with JSON schemas + safety guardrail + confirmation |
-| Eyes | `dexiwa/perception/vision.py` | Screenshot → qwen3.5:4b (same weights as the brain: no VRAM swap), returns TEXT only; deixis grounding for find-and-click |
+| Eyes | `dexiwa/perception/vision.py` | Screenshot → qwen3.5:2b (same weights as the brain: no VRAM swap), returns TEXT only; deixis grounding for find-and-click |
 | Ears | `dexiwa/voice/` | silero VAD + sherpa-onnx whisper-base STT (CPU-only), live partials into the island |
 | Mouth | `dexiwa/speech.py` | piper TTS (voice auto-downloaded, SHA-256 pinned) + markdown stripping |
 | Memory | `dexiwa/memory.py` | Keyword long-term memory (`remember ...` in chat) |
@@ -33,11 +34,22 @@ no API keys, no streaming — everything runs on your machine.
 
 ```bash
 ./setup.sh          # installs system tools + pip deps + suggests ollama pulls
-ollama pull qwen3.5:4b     # the one hybrid brain+eyes model
+ollama pull qwen3.5:2b     # the planner brain+eyes model
 ollama pull qwen3.5:0.8b  # optional fast router
+pip install -e '.[dexter]' # websockets+msgpack: the Dexter-1 v106 hands client
 python -m dexiwa.main --check   # all green = ready
 bash verify.sh             # full chain: curl + unit + live E2E
 ```
+
+### The Dexter-1 hands (v9)
+
+The cat's precise pointer control runs as a separate worker: clone
+[DeskDive](https://github.com/lymvista/DeskDive), build the venv in
+`engine/dexter`, then `python -m deskdive_dexter --model-dir <snapshot>
+--device cuda:0` — it serves the v106 protocol at ws://127.0.0.1:8765/ws
+(health: http://127.0.0.1:8765/healthz). qwen3.5:2b plans, Dexter-1-0.8B
+drives the pointer. Without the worker the cat falls back to the
+portal/ydotool hands.
 
 ## The fast layer (v0.2)
 
@@ -51,7 +63,7 @@ user text ─► 1. instant grammar  ─ (~1ms, zero model calls)
              2. decision model   ─ (small, ~0.4-0.8B; act if confident)
                 high confidence ─► act directly
                 low confidence  ─► escalate to the big brain (3.)
-             3. big brain loop   ─ (qwen3.5:4b, full tool reasoning)
+             3. big brain loop   ─ (qwen3.5:2b, full tool reasoning)
 ```
 
 - **2-slot rule**: at most TWO models resident — decision+llm,
@@ -68,7 +80,7 @@ user text ─► 1. instant grammar  ─ (~1ms, zero model calls)
 
 ### Wayland users
 The cat's eyes and hands on Wayland (v6): `sudo pacman -S grim ydotool`, then
-`systemctl --user enable --now ydotoold` — the daemon behind ydotool's uinput
+`sudo systemctl enable --now ydotool` (Arch system unit) — the daemon behind ydotool's uinput
 device. Without grim the cat is blind (mss sees only XWayland → black frame);
 without the daemon, typing into native Wayland apps (Firefox & co.) does
 nothing, because XTEST reaches XWayland windows only. X11 works out of the
@@ -107,7 +119,7 @@ mouse/keyboard control additionally needs `ydotoold` running
 
 Talk to him in the terminal or by mic. Say things like:
 - "open firefox and search for cat toys"
-- "what's on my screen?"  (the same qwen3.5:4b looks — no model swap)
+- "what's on my screen?"  (the same qwen3.5:2b looks — no model swap)
 - "set volume to 30"
 - "remember that I hate VSCode"
 - "read the error dialog and tell me what it says"
@@ -150,7 +162,7 @@ original Dexter project.
 
 - Voice reply: ~3-8s with thinking off
 - Vision look-and-report: no VRAM swap anymore (one hybrid model), so a look
-  costs one qwen3.5:4b call — seconds, not tens of seconds
+  costs one qwen3.5:2b call — seconds, not tens of seconds
 - STT: whisper-base decodes a short command in well under a second on CPU
 - First-try click precision: ~80-90% on simple screens (verify-retry loop
   improves this)

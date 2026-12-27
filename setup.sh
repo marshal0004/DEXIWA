@@ -56,12 +56,12 @@ python3 -m piper_tts.download_voices en_US-lessac-medium 2>/dev/null ||
 # --- models ---
 echo "== models =="
 if command -v ollama >/dev/null; then
-  ollama pull qwen3.5:4b &
-  ollama pull moondream &
+  ollama pull qwen3.5:2b &
+  ollama pull qwen3.5:0.8b &
   wait
 else
   echo "[action] install ollama (Arch: pacman -S ollama; then systemctl enable --now ollama), then:"
-  echo "          ollama pull qwen3.5:4b && ollama pull moondream"
+  echo "          ollama pull qwen3.5:2b && ollama pull qwen3.5:0.8b"
 fi
 
 echo "== done. verify with: python -m dexiwa.main --check =="

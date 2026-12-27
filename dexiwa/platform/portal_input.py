@@ -39,10 +39,8 @@ from __future__ import annotations
 import json
 import os
 import queue
-import shutil
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 #: X keysyms (X11/keysymdef.h) for the names the actuator can spell.
