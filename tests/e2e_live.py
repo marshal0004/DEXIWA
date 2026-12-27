@@ -129,6 +129,13 @@ def e2e_stt() -> None:
     check("stt.vad-detects-speech", len(hits) >= 20,
           f"{len(hits)} speech windows in {len(samples) / 16000:.1f} s audio, "
           f"first at {hits[0] / 16000:.2f} s" if hits else "no speech detected")
+    # Silero keeps its recurrent state between is_speech() calls: fed a
+    # wav that ends exactly ON speech (TTS wavs do), the first silent
+    # window after it can still exceed the threshold — the RNN is primed,
+    # not the silence being speech (live 2026-12-27 v10 failure, proven
+    # against the real model: v6 params -> first zero window True). The
+    # contract is "the VAD calls silence quiet", so reset the state first.
+    det.reset()
     check("stt.vad-silence-quiet",
           not any(det.is_speech(np.zeros(512, dtype=np.float32))
                   for _ in range(4)))

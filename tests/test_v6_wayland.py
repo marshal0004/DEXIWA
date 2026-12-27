@@ -277,6 +277,13 @@ def test_ydotool_sockets_follow_the_client_order():
 
 
 def test_make_actuator_prefers_ydotool_on_wayland(monkeypatch):
+    # v9 made the GNOME portal the TOP priority in make_actuator() (portal
+    # -> ydotool -> XTEST, the reference-repo consensus). This v6 contract
+    # pins the ydotool-vs-XTEST choice, so the portal must be isolated away
+    # — on a GNOME Wayland box with python3-gi and a persisted consent
+    # token (the live machine), _portal_backend() correctly returns the
+    # portal backend and would otherwise win here (live 2026-12-27 failure).
+    monkeypatch.setattr(act_mod, "_portal_backend", lambda: None)
     monkeypatch.setattr(act_mod.os, "environ", {"WAYLAND_DISPLAY": "wayland-0"})
     monkeypatch.setattr(
         act_mod, "_wayland_uinput_backend", lambda: YdotoolBackend(runner=_Recorder())
@@ -290,6 +297,29 @@ def test_make_actuator_prefers_ydotool_on_wayland(monkeypatch):
     # x11 path: pynput may still be constructable in-process here
     act2 = act_mod.make_actuator()
     assert act2 is None or not isinstance(act2.backend, YdotoolBackend)
+
+
+def test_make_actuator_prefers_portal_when_available(monkeypatch):
+    """The v9 contract the live box actually exercises: the portal wins.
+
+    On GNOME Wayland the portal RemoteDesktop path injects without
+    hijacking the cursor, so portal -> ydotool -> XTEST is the deliberate
+    order (dexiwa.platform.actuator.make_actuator docstring). Pinned here
+    so the two eras never collide again: portal first when it can be
+    built, ydotool first when it cannot (the test above).
+    """
+
+    class _FakePortal:
+        name = "portal"
+
+    monkeypatch.setattr(act_mod, "_portal_backend", lambda: _FakePortal())
+    monkeypatch.setattr(
+        act_mod, "_wayland_uinput_backend",
+        lambda: YdotoolBackend(runner=_Recorder()),
+    )
+    act = act_mod.make_actuator()
+    assert act is not None
+    assert act.backend.name == "portal"
 
 
 def test_actuator_type_text_uses_the_fast_path(monkeypatch):
