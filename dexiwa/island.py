@@ -36,6 +36,29 @@ LANE_LABELS = {
 }
 LANE_ORDER = ("listening", "thinking", "acting", "speaking")
 
+# ---- v11: the island got eyes — lane accents + a live VU meter ----
+#: Each lane gets one accent color (RGB). The pill's chip, border and
+#: meter draw with it, so the state is readable from across the room:
+#: amber while you talk, periwinkle while it thinks, green while it acts,
+#: purple while it speaks. Pure data; the Qt widget only paints it.
+LANE_ACCENTS = {
+    "listening": (255, 176, 48),   # warm amber — your turn, the meter is live
+    "thinking": (124, 148, 255),   # periwinkle — brain streaming
+    "acting": (72, 196, 120),      # green — tools running
+    "speaking": (188, 122, 255),   # purple — the cat is talking
+    "idle": (150, 145, 170),       # calm gray
+}
+#: VU meter bars per side (the level meter only shows while listening).
+METER_BARS = 5
+#: mic level decays this fast (linear, 1.0 -> 0) once the room goes quiet,
+#: so the meter settles instead of freezing at the last loud block.
+LEVEL_DECAY_S = 0.9
+
+
+def lane_accent(lane: str) -> tuple[int, int, int]:
+    """The RGB accent for a lane ('idle'/unknown -> calm gray). Pure."""
+    return LANE_ACCENTS.get(lane, LANE_ACCENTS["idle"])
+
 
 def island_point(area_x: int, area_y: int, area_w: int, win_w: int,
                  margin: int = 8) -> tuple[int, int]:
@@ -65,6 +88,18 @@ class IslandModel:
         self.heard = ""      # what the user just said
         self.reply = ""      # streamed answer tail (while speaking)
         self.updated_at: float | None = None
+        # v11: the live mic level (0..1) and when it was last seen — the
+        # island's VU meter source (cat.py wires mic on_level -> here).
+        self.level = 0.0
+        self.level_at: float | None = None
+
+    def note_level(self, level: float, now: float) -> None:
+        """A mic loudness block arrived (v11 VU meter). Clamped, never raises."""
+        try:
+            self.level = max(0.0, min(1.0, float(level)))
+            self.level_at = float(now)
+        except (TypeError, ValueError):
+            return
 
     def update(self, lane: str, now: float, heard: str | None = None,
                reply: str | None = None) -> None:
@@ -90,7 +125,11 @@ class IslandModel:
         Visibility: working lanes (listening/thinking/acting) stay visible
         for the WHOLE turn (a 60s CPU brain call must read as "thinking",
         not vanish); "speaking" and idle linger only HIDE_AFTER_S after the
-        last update, then the island hides."""
+        last update, then the island hides.
+
+        v11 additions (backward compatible — the original keys are byte-
+        identical): 'accent' (lane RGB), 'level' (decayed mic loudness,
+        0..1) and 'phase' (seconds since epoch, for pulse animation)."""
         age = None if self.updated_at is None else now - self.updated_at
         active = self.lane in LANE_ORDER
         working = active and self.lane != "speaking"
@@ -111,5 +150,14 @@ class IslandModel:
         elif self.heard and (age is not None and age <= HIDE_AFTER_S * 2):
             # idle but something was said recently: keep showing it a bit
             lines.append(f'you: "{self.heard_line()}"')
+        level = 0.0
+        if self.level_at is not None:
+            # linear ramp to zero over LEVEL_DECAY_S: half at half the time
+            level = self.level * max(
+                0.0, 1.0 - (now - self.level_at) / LEVEL_DECAY_S
+            )
         return {"visible": visible and bool(lines), "lane": self.lane,
-                "lines": [l for l in lines if l][:2]}
+                "lines": [l for l in lines if l][:2],
+                "accent": lane_accent(self.lane),
+                "level": min(1.0, level),
+                "phase": float(now)}

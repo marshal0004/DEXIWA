@@ -33,6 +33,25 @@ log = logging.getLogger(__name__)
 MAX_TOKENS_PER_SECOND = 10
 MAX_CONTEXT_TOKENS = -1
 
+# ---- v11: decode hygiene (the "exact words" complaint) ----
+#: seconds of silence glued to BOTH ends of every decode. Whisper is known
+#: to hallucinate on clipped onsets (the first word of a sentence paid the
+#: clipping all v10 long); the same reason the stack warms with silence
+#: applies to each utterance: a padded start decodes the first word right.
+PAD_SILENCE_S = 0.2
+#: Whisper's documented phantom transcripts on noise/short bursts (the
+#: multilingual "thank you watching" hallucination set). Only applied to
+#: transcripts of audio shorter than this — a real sentence long enough to
+#: say "thank you" keeps its words.
+HALLUCINATION_MAX_S = 1.2
+_HALLUCINATIONS = frozenset({
+    "thank you.", "thank you", "thanks for watching!", "thanks for watching",
+    "thank you for watching!", "thank you for watching",
+    "bye.", "bye", "goodbye.", "okay.", "okay", "please.",
+    "subtitles by the honor of their peers.", "amara.org",
+    "[music]", "[musique]", "[blankaudio]", "[silence]", "",
+})
+
 # Exact 99 language codes built into OpenAI Whisper tiny/base (sherpa-onnx calls
 # SHERPA_ONNX_EXIT(-1) on the first decode if given any code outside this table).
 WHISPER_LANGUAGES: frozenset[str] = frozenset(
@@ -150,10 +169,14 @@ class SherpaSTT:
         recognizer: object,
         sample_rate: int = SAMPLE_RATE,
         partial_interval: float = PARTIAL_INTERVAL,
+        pad_silence: float = PAD_SILENCE_S,
+        hallucination_guard: bool = True,
     ) -> None:
         self._recognizer = recognizer
         self.sample_rate = sample_rate
         self.partial_interval = partial_interval
+        self.pad_silence = max(0.0, float(pad_silence))
+        self.hallucination_guard = bool(hallucination_guard)
 
     def begin(self) -> Utterance:
         return _WholeUtterance(self)
@@ -162,14 +185,22 @@ class SherpaSTT:
         samples = np.asarray(audio, dtype=np.float32).reshape(-1)
         if samples.size == 0:
             return ""
+        if self.pad_silence > 0:
+            pad = np.zeros(int(self.pad_silence * sample_rate),
+                           dtype=np.float32)
+            samples = np.concatenate([pad, samples, pad])
         try:
             stream = self._recognizer.create_stream()  # type: ignore[attr-defined]
             _apply_decode_caps(stream)
             stream.accept_waveform(sample_rate, samples)
             self._recognizer.decode_stream(stream)  # type: ignore[attr-defined]
-            return str(getattr(stream.result, "text", "") or "").strip()
+            text = str(getattr(stream.result, "text", "") or "").strip()
         except Exception as exc:
             raise STTError(f"transcription failed: {exc}") from exc
+        if self.hallucination_guard and samples.size <= sample_rate * HALLUCINATION_MAX_S:
+            if text.lower().lstrip("[]") in _HALLUCINATIONS:
+                return ""
+        return text
 
 
 def _apply_decode_caps(stream: object) -> None:
@@ -229,6 +260,8 @@ def load_stt(
     language: str = "",
     partial_interval: float = PARTIAL_INTERVAL,
     progress: Progress | None = None,
+    pad_silence: float = PAD_SILENCE_S,
+    hallucination_guard: bool = True,
 ) -> SherpaSTT:
     """Download (when needed), load and return a recognizer from the registry."""
     info = get(key)
@@ -236,4 +269,6 @@ def load_stt(
         raise STTError(f"{key} is a {info.kind} model, expected stt")
     model_dir = ensure_model(key, cache=cache, progress=progress)
     recognizer = build_recognizer(info, model_dir, num_threads=num_threads, language=language)
-    return SherpaSTT(recognizer, partial_interval=partial_interval)
+    return SherpaSTT(recognizer, partial_interval=partial_interval,
+                     pad_silence=pad_silence,
+                     hallucination_guard=hallucination_guard)

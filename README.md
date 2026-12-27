@@ -90,6 +90,61 @@ Bearer auth (v10) — zero local GPU/disk for the hands.
 Without Dexter, bash+ydotool cover most desktop-pet tasks; only precise
 in-app clicking/dragging needs the VLA.
 
+### The element hands (v11 — no model, no GPU, no guessing)
+
+The JARVIS element-not-coordinate law, transplanted: **a click lands on an
+ELEMENT, not on a coordinate a model made up.** The OS accessibility tree
+(AT-SPI) knows the exact rectangle of every named control; DEXIWA reads it
+and drives the same portal/ydotool/XTEST actuator to the center of that
+rectangle. The brain gets three new tools:
+
+- `read_elements` — the active window's controls, `#id role 'name'` lines;
+- `click_element(name, role?, nth?)` — click by exact name (refuses
+  disabled / hidden controls honestly);
+- `type_into_element(name, text, submit?)` — click the field, then type
+  (refuses OS-marked secret fields unconditionally — passwords are never
+  typed, by design).
+
+Enable (one-time, on the live box):
+
+```bash
+sudo pacman -S at-spi2-core python3-gi
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+# then RESTART the apps you want the cat to see (Firefox publishes its
+# tree on next launch); verify.sh section 2c checks the bus
+```
+
+Background input (v9, restated because it matters): on GNOME the hands go
+through xdg-desktop-portal RemoteDesktop — the cat types and clicks while
+you keep using the PC, your cursor is never hijacked, and the one-time
+consent is persisted as a restore token at
+`~/.local/share/dexiwa/portal_restore_token`.
+
+### The ears + the self-echo guard (v11)
+
+- STT hygiene: Silero VAD threshold 0.5→**0.42** (quiet onsets were
+  clipped, the first word then hallucinated), min-silence 0.1→**0.3**
+  (mid-word cuts), **0.2 s silence padded** into every decode (clipped
+  onsets hallucinate), and a **hallucination guard** that drops whisper's
+  phantom short-burst transcripts ("Thank you." on a noise blip). All
+  knobs in `config.json`: `stt_vad_threshold`, `stt_min_silence`,
+  `stt_min_speech`, `stt_pad_silence`, `stt_hallucination_guard`.
+- The self-echo guard (JARVIS core/echo.py doctrine, text domain): the cat
+  knows what it just said; a mic transcript that is the same folded words
+  inside 8 s is echo and is dropped (exact repetition always, containment
+  ≥0.8 fragments too). A transcript that adds 2+ new words always passes —
+  "now close firefox please boss" right after "firefox is open" is a user
+  turn, never echo. `echo_guard: true` in config; the convo log shows the
+  drops.
+
+### The island (v11 — glass edition)
+
+The top-bar pill is now dynamic: a gradient glass pill, a lane-colored
+pulse chip (amber listening / periwinkle thinking / green acting / purple
+speaking), a live 5-bar VU meter that dances with your voice while you
+talk, and fade in/out instead of popping. Pure logic in
+`dexiwa/island.py` (`lane_accent`, `note_level`), rendering in `cat.py`.
+
 ## The fast layer (v0.2)
 
 Three tiers so the cat feels instant on a 4GB card. Set

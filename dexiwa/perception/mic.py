@@ -13,9 +13,10 @@ MicListener interface cat.py already uses.
   delivering (unplug/sleep) instead of dying quietly.
 
 Contract (kept from the previous spec so cat.py needs no rewrite):
-- make_listener(cfg, on_text, on_state=None, on_partial=None) builds the
-  stack; returns None (never raises) when sherpa-onnx/sounddevice are
-  missing or the mic cannot open.
+- make_listener(cfg, on_text, on_state=None, on_partial=None,
+  on_level=None) builds the stack; returns None (never raises) when
+  sherpa-onnx/sounddevice are missing or the mic cannot open.
+  on_level(loudness) fires per audio block (v11: the island VU meter).
 - MicListener.start() -> bool, stop() idempotent, .muted settable
   (property) — mute drops audio before the VAD, unmute resumes.
 - on_text(text) fires per final sentence; on_state(True/False) on speech
@@ -31,6 +32,7 @@ def make_listener(
     on_text,
     on_state=None,
     on_partial=None,
+    on_level=None,
     device: int | str | None = None,
     progress=None,
 ):
@@ -79,8 +81,19 @@ def make_listener(
         # thread the stack ran before — live complaint 2026-12-25 "slow
         # local model results".
         threads = max(1, min(4, __import__("os").cpu_count() or 1))
-        stt = load_stt(stt_key, num_threads=threads, language=language)
-        detector = SpeechDetector(paths[DEFAULT_VAD])
+        stt = load_stt(
+            stt_key, num_threads=threads, language=language,
+            pad_silence=float(getattr(cfg, "stt_pad_silence", 0.2)),
+            hallucination_guard=bool(
+                getattr(cfg, "stt_hallucination_guard", True)),
+        )
+        # v11 knobs (vad.py docstring explains each number's live failure)
+        detector = SpeechDetector(
+            paths[DEFAULT_VAD],
+            threshold=float(getattr(cfg, "stt_vad_threshold", 0.42)),
+            min_silence_duration=float(getattr(cfg, "stt_min_silence", 0.3)),
+            min_speech_duration=float(getattr(cfg, "stt_min_speech", 0.1)),
+        )
     except Exception as e:
         print(f"[mic] voice models unavailable: {e}")
         return None
@@ -125,6 +138,12 @@ def make_listener(
             if on_partial is not None:
                 try:
                     on_partial(str(value or ""))
+                except Exception:
+                    pass
+        elif kind == "level":
+            if on_level is not None:
+                try:
+                    on_level(float(value))
                 except Exception:
                     pass
         elif kind == "microphone" and value:

@@ -20,17 +20,30 @@ class VadError(RuntimeError):
 
 
 class SpeechDetector:
-    """Says for each block of 512 samples at 16 kHz whether somebody speaks."""
+    """Says for each block of 512 samples at 16 kHz whether somebody speaks.
 
-    def __init__(self, model: Path | str, *, threshold: float = 0.5) -> None:
+    v11 knobs (the "mistaken words" complaint): the v4 transplant pinned
+    threshold 0.5 / min_silence 0.1 / min_speech 0.06. On a laptop mic at
+    arm's length, 0.5 clips quiet onsets — the first phoneme is lost and
+    whisper then invents the first word. 0.42 (Silero's own low-noise
+    recommendation band) opens earlier; whisper's hallucination guard
+    (stt.py) is the backstop for the extra noise this lets through.
+    min_silence 0.3 (was 0.1) stops mid-word cuts; min_speech 0.1 (was
+    0.06) ignores keyboard clicks and taps. All three are configurable
+    from config.json (stt_vad_threshold / stt_min_silence / stt_min_speech).
+    """
+
+    def __init__(self, model: Path | str, *, threshold: float = 0.42,
+                 min_silence_duration: float = 0.3,
+                 min_speech_duration: float = 0.1) -> None:
         try:
             self._vad = sherpa_onnx.VadModel.create(
                 sherpa_onnx.VadModelConfig(
                     silero_vad=sherpa_onnx.SileroVadModelConfig(
                         model=str(model),
                         threshold=threshold,
-                        min_silence_duration=0.1,
-                        min_speech_duration=0.06,
+                        min_silence_duration=min_silence_duration,
+                        min_speech_duration=min_speech_duration,
                         window_size=WINDOW_SIZE,
                     ),
                     sample_rate=16_000,

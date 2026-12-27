@@ -276,3 +276,32 @@ without any guesswork. The file is gitignored; delete it any time.
 - **Eternal "thinking ..." holding the busy lane** — every brain call is
   bounded by a 90 s watchdog (cfg.brain_timeout_s); a stalled/slow
   stream becomes an apology, not a frozen cat.
+
+## 12. v11 fixes — the ears, the echo, the element hands
+
+- **"the STT writes wrong words / misses the first word"** — three stacked
+  causes, all fixed by the v11 defaults (SETUP.md 4b table): Silero VAD
+  threshold 0.5 clipped quiet onsets (first word hallucinated → now 0.42),
+  min-silence 0.1 cut mid-syllable (→ 0.3), and clipped onsets decoded
+  without padding (→ 0.2 s silence each end). Tune `stt_vad_threshold`
+  between 0.35 (quiet talker) and 0.6 (noisy room) in config.json.
+- **"the cat answers itself / talks to nobody"** — the mic was hearing the
+  cat's own TTS after the mute window (queue lag, overlapping playback,
+  long speaker tails). The v11 self-echo guard (echo_guard: true) drops
+  any transcript that is the same folded words as what the cat just said
+  within 8 s — exact repetition always, fragments at >=0.8 containment.
+  A transcript with 2+ new words always passes ("now close firefox boss"
+  after "firefox is open" is YOU). Drops appear in conversation.txt as
+  "echo guard: dropped own-voice transcript".
+- **"click_element says no_element / atspi_unavailable"** — enable
+  accessibility on the box: `sudo pacman -S at-spi2-core python3-gi`,
+  `gsettings set org.gnome.desktop.interface toolkit-accessibility true`,
+  then RESTART the app you're controlling (Firefox publishes its tree on
+  next launch). Until then the vision lane (screenshot + click) keeps
+  working — the element hands are an upgrade, not a dependency.
+- **"type_into_element says refused: protected_field"** — that is the
+  design: the OS marks password/secret fields and the cat will not type
+  into them, unconditionally (JARVIS screenact law). Type it yourself.
+- **"the island meter doesn't move"** — the VU meter only animates while
+  the listening lane is live (your voice, mic on_level events). --no-mic
+  sessions have no level events, so no meter; everything else still shows.

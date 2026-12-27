@@ -111,6 +111,17 @@ def tool_rules(tools: list[str]) -> str:
             "the Dexter vision-action model finds the pixel; raw click(x, y) "
             "needs coordinates you do not have."
         )
+    if "click_element" in tools:
+        # v11: the element hands — the OS accessibility tree knows the exact
+        # rectangle of every NAMED control; a coordinate guess cannot beat
+        # a fact (JARVIS element-not-coordinate law).
+        lines.append(
+            "- To click or type into a NAMED control ('the search box', the "
+            "Log in button', a tab, a link): call read_elements first, then "
+            "click_element / type_into_element with the EXACT name it "
+            "reported. Prefer these over click(x, y) — the OS reports the "
+            "exact rectangle, nothing is guessed."
+        )
     return "\n".join(lines)
 
 
@@ -128,8 +139,9 @@ def system_prompt(tools: list[str], no_think: bool = True) -> str:
         "You control this computer: open and manage apps, click, type, scroll, "
         "read the screen, move files, run shell commands and answer questions. "
         "You speak briefly and warmly, like a smart cat, and you meow sometimes. "
-        "You have no internet services and no cloud AI: everything runs locally "
-        "with a small model, so keep replies short (max 2 sentences unless asked). "
+        "Your brain may run in the cloud or locally, but you live on this "
+        "user's Linux PC and you have no other internet services, so keep "
+        "replies short (max 2 sentences unless asked). "
         "Never invent tool results. If a tool fails, say what failed, briefly. "
         "Reply in the SAME language the user used (Arabic, English, Hindi, "
         "Hinglish, or any other) — never switch to English unasked.\n\n"

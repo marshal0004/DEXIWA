@@ -31,7 +31,7 @@ from pathlib import Path
 
 from .ambient import AMBIENT_STATES, AMBIENT_PLAY_S, BehaviorScheduler, StrollScheduler
 from .convo import get_convo
-from .island import IslandModel
+from .island import METER_BARS, IslandModel
 
 ASSETS_DIR = Path(__file__).parent / "assets" / "cat"
 
@@ -371,23 +371,63 @@ def draw_bubble(p, window_width: int, text: str):
     p.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), shown)
 
 
-def draw_island(p, w: int, h: int, lines: list[str]):
-    """Paint the top-bar status island (what you said / what the cat is
-    doing). Module-level so tests can call it headlessly, like draw_bubble.
+def draw_island(p, w: int, h: int, lines: list[str],
+                 accent: tuple = (124, 148, 255), level: float = 0.0,
+                 phase: float = 0.0):
+    """Paint the top-bar status island — v11 glass edition.
 
-    Contract (tests/test_live_fixes3.py): never raises for 0-2 lines, any
-    text; uses only the verified 3-argument drawText overload."""
+    Module-level so tests can call it headlessly, like draw_bubble. The
+    v4 pill was one flat violet rectangle; this one borrows the reference
+    apps' HUD discipline (DeskDive HUD, divemakeup LiveBar, Freefall's
+    pill): a gradient glass pill with a LANE-COLORED pulse chip, an
+    optional live VU meter fed by the mic (level 0..1), and lane accents
+    readable across the room. Signature is backward compatible: the 4
+    original args render the calm pill.
+
+    Contract (tests/test_live_fixes3.py, kept): never raises for 0-2
+    lines, any text; uses only the verified 3-argument drawText overload.
+    """
+    import math
+
     from PyQt6.QtCore import Qt
-    from PyQt6.QtGui import QColor, QFont, QPen
+    from PyQt6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPen
 
-    p.setBrush(QColor(40, 30, 70, 225))
-    p.setPen(QPen(QColor(120, 95, 200), 1))
+    ar, ag, ab = accent
+    # -- pill: vertical glass gradient, lane-tinted border --
+    grad = QLinearGradient(0, 0, 0, h)
+    grad.setColorAt(0.0, QColor(30, 24, 58, 240))
+    grad.setColorAt(1.0, QColor(14, 11, 30, 246))
+    p.setBrush(QBrush(grad))
+    p.setPen(QPen(QColor(ar, ag, ab, 190), 1))
     p.drawRoundedRect(0, 0, w, h, h // 2, h // 2)
+    # -- the lane chip: a dot that pulses while the lane is alive --
+    pulse = 0.5 + 0.5 * abs(math.sin(float(phase) * 2.4))
+    r = max(4, h // 9)
+    p.setPen(QPen(Qt.PenStyle.NoPen))
+    p.setBrush(QColor(ar, ag, ab, int(90 + 165 * pulse)))
+    p.drawEllipse(h // 3 - r, h // 2 - r, 2 * r, 2 * r)
+    # -- the VU meter: METER_BARS amber bars, lit up to the live level --
+    meter_w = 0
+    level = max(0.0, min(1.0, float(level or 0.0)))
+    if level > 0.02:
+        bar_w, gap = 4, 3
+        meter_w = METER_BARS * (bar_w + gap)
+        full = h // 2 - 12
+        for i in range(METER_BARS):
+            on = level >= (i + 1) / METER_BARS * 0.92
+            bh = full * ((i + 1) / METER_BARS) ** 0.6
+            x = w - meter_w - 12 + i * (bar_w + gap)
+            color = QColor(ar, ag, ab) if on else QColor(120, 112, 150, 120)
+            p.setBrush(color)
+            p.drawRoundedRect(int(x), int(h / 2 + 6 - bh), bar_w, int(bh) + 2,
+                               1, 1)
+    # -- text, kept exactly the v4 placement (shifted for the chip) --
     p.setPen(QPen(QColor(240, 238, 255)))
     p.setFont(QFont("Sans-serif", 9))
     y = 14
+    text_w = max(40, w - 20 - (meter_w + 16) - 12)
     for line in lines[:2]:
-        p.drawText(20, y, w - 40, 24,
+        p.drawText(20, y, text_w, 24,
                    int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
                    line)
         y += 26
@@ -538,6 +578,13 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                             self.island.update("listening", time.time(), heard=val)
                         except Exception:
                             pass  # UI feedback must never break the loop
+                    elif kind == "level":
+                        # v11: mic loudness block — the island's VU meter
+                        # (divemakeup LiveBar level). Clamped inside.
+                        try:
+                            self.island.note_level(float(val), time.time())
+                        except Exception:
+                            pass
             except queue.Empty:
                 pass
 
@@ -741,13 +788,15 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             draw_bubble(p, self.width(), self.bubble_text)
 
     class StatusIsland(QWidget):
-        """The top-bar island: shows what you said + what the cat is doing.
+        """The top-bar island v11: glass pill, lane accent, live VU meter.
 
-        Pattern ported from Freefall (pill + transcript bubble), Opensky
-        (bar #words), Dive Makeup (LiveBar) and DeskDive (HUD partial):
-        the user ALWAYS sees the heard text and the live lane, so a slow
-        model reads as "thinking", not "dead". Pure logic lives in
-        dexiwa.island.IslandModel; this class only renders snapshot()."""
+ Pattern ported from Freefall (pill + transcript bubble), Opensky
+ (bar #words), Dive Makeup (LiveBar) and DeskDive (HUD partial):
+ the user ALWAYS sees the heard text and the live lane, so a slow
+ model reads as "thinking", not "dead". v11: the refresh is 10 Hz
+ (200 -> 100 ms) so the lane chip pulses and the mic meter dances;
+ the pill fades in/out instead of popping; the accent + level + phase
+ come from the pure snapshot (island.py), never computed here."""
 
         def __init__(self, model: IslandModel):
             super().__init__()
@@ -761,9 +810,12 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
             self.resize(420, 56)
+            self._lines: list[str] = []
+            self._opacity = 0.0
+            self._target_opacity = 0.0
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._refresh)
-            self._timer.start(200)
+            self._timer.start(100)  # 10 Hz: the chip pulse + VU meter move
             self._place_top_center()
 
         def _place_top_center(self):
@@ -784,10 +836,24 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             snap = self.model.snapshot(time.time())
             if snap["visible"]:
                 self._lines = snap["lines"]
+                self._accent = snap.get("accent", (124, 148, 255))
+                self._level = snap.get("level", 0.0)
+                self._phase = snap.get("phase", 0.0)
                 self._place_top_center()
+                self._target_opacity = 1.0
                 if not self.isVisible():
+                    self.setWindowOpacity(0.0)
                     self.show()
-            elif self.isVisible():
+            else:
+                self._target_opacity = 0.0
+            # the fade: two 10%-steps per 100 ms tick — never a pop
+            step = 0.2
+            if abs(self._opacity - self._target_opacity) > 0.01:
+                self._opacity += step * (1 if self._target_opacity > self._opacity else -1)
+                self._opacity = max(0.0, min(1.0, self._opacity))
+                self.setWindowOpacity(self._opacity)
+            if self._opacity <= 0.02 and self._target_opacity == 0.0 \
+                    and self.isVisible():
                 self.hide()
             self.update()
 
@@ -795,7 +861,10 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             draw_island(p, self.width(), self.height(),
-                        getattr(self, "_lines", []))
+                        getattr(self, "_lines", []),
+                        accent=getattr(self, "_accent", (124, 148, 255)),
+                        level=getattr(self, "_level", 0.0),
+                        phase=getattr(self, "_phase", 0.0))
 
     app = QApplication.instance() or QApplication([])
     win = CatWindow()
@@ -853,11 +922,22 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     _audio_speak = None  # the original piper pipeline (agent-aware wiring below)
     if agent is not None:
         events = win.events
+        # v11 self-echo guard (JARVIS core/echo.py doctrine, text domain):
+        # the cat knows exactly what it just said; a mic transcript that is
+        # mostly its own recent words inside the echo window is echo, not a
+        # user turn. This complements the v6 blanket mic-mute (which misses
+        # synthesis latency, queue lag, overlapping playbacks, long tails).
+        from .voice.echo_guard import EchoGuard
+        echo_guard = (EchoGuard() if getattr(cfg, "echo_guard", True)
+                     else None)
         # speak(text) may run on a worker thread: bubble via the event queue
         # (UI thread), audio via the blocking piper pipeline (worker thread).
         _audio_speak = agent.speak_cb
 
         def speak(text):
+            if echo_guard is not None:
+                echo_guard.note_spoken(text)  # FIRST: the guard must know the
+                # line before the mic can hear it back
             events.put(("say", text))
             get_convo().cat(text)
             if _audio_speak is not None:
@@ -909,6 +989,15 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             if not raw:
                 return
             get_convo().you(raw, source)
+            # v11 echo guard: a transcript of the cat's OWN last words is
+            # echo, not a user turn — answer it and the cat talks to itself
+            # (the exact JARVIS failure this layer exists for). Only mic
+            # text is checked; typed input can never be echo.
+            if source == "heard" and echo_guard is not None \
+                    and not echo_guard.allow(raw):
+                get_convo().think(
+                    f"echo guard: dropped own-voice transcript {raw[:60]!r}")
+                return
             events.put(("heard", raw))  # island: you see what was heard, always
             from .voice.utterance import clean_transcript, is_stop
             cleaned = clean_transcript(raw)
@@ -973,7 +1062,9 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                               end="", flush=True)
 
                 mic = make_listener(cfg, on_text, on_state=_on_state,
-                                    on_partial=_on_partial, progress=_on_progress)
+                                    on_partial=_on_partial,
+                                    on_level=lambda v: events.put(("level", v)),
+                                    progress=_on_progress)
                 mic_started = mic is not None and mic.start()
             except Exception as e:
                 print(f"[mic] unavailable: {e}")

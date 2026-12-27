@@ -733,6 +733,16 @@ def register_desktop_tools(registry, vision=None, dexter_url: str = "") -> None:
         from .dexter import register_dexter_tools
 
         register_dexter_tools(registry, dexter_url)
+    # v11: the element hands (AT-SPI) — read/click/type controls BY NAME,
+    # exact rectangles from the OS, no coordinate guessing (the JARVIS
+    # element-not-coordinate law). Registered on every box; when AT-SPI is
+    # absent the tools answer honestly and the vision lane stays.
+    try:
+        from .atspi_tools import register_atspi_tools
+
+        register_atspi_tools(registry)
+    except Exception as e:  # the cat must still boot without the hands
+        print(f"[tools] element hands unavailable: {e}")
     registry.register(
         "open_app",
         "Open an installed application by name (firefox, chromium, code...).",
@@ -762,7 +772,10 @@ def register_desktop_tools(registry, vision=None, dexter_url: str = "") -> None:
     )
     registry.register(
         "click",
-        "Move mouse to (x, y) and click; button: left (default) or right.",
+        "Move mouse to (x, y) and click; button: left (default) or right. "
+        "Coordinate GUESSING: only use when the model has real coordinates "
+        "from a screenshot; for NAMED controls prefer read_elements + "
+        "click_element (exact OS rectangles).",
         {
             "type": "object",
             "properties": {"x": SCHEMA_POS, "y": SCHEMA_POS, "button": {"type": "string", "enum": ["left", "right"]}},

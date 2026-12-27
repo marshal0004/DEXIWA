@@ -64,6 +64,24 @@ else
     echo "     run: sudo pacman -S ydotool && sudo systemctl enable --now ydotool"
 fi
 
+echo "== 2c. v11 element hands (AT-SPI over D-Bus) =="
+if python3 -c "import gi; gi.require_version('Atspi','2.0')" 2>/dev/null \
+   || python3 -c "import pyatspi" 2>/dev/null; then
+    echo "[ok] AT-SPI binding importable (read_elements / click_element / type_into_element)"
+    if command -v gdbus >/dev/null \
+       && gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+           --method org.a11y.Bus.GetAddress >/dev/null 2>&1; then
+        echo "[ok] the AT-SPI bus is answering (apps publish their control trees)"
+    else
+        echo "[warn] org.a11y.Bus is NOT on the session bus — apps won't publish trees:"
+        echo "       gsettings set org.gnome.desktop.interface toolkit-accessibility true"
+        echo "       then RESTART the apps (Firefox publishes its tree on next launch)"
+    fi
+else
+    echo "[info] AT-SPI binding missing — element hands OFF (vision lane covers clicks):"
+    echo "       sudo pacman -S at-spi2-core python3-gi"
+fi
+
 echo "== 3. environment self-check =="
 python3 -m dexiwa.main --check || echo "(check reported missing tools — look at the lines above)"
 
@@ -134,6 +152,17 @@ else
     echo "[warn] Dexter worker NOT running — the cat falls back to portal/ydotool hands"
     echo "       start: cd DeskDive/engine/dexter && .venv/bin/python -m deskdive_dexter \\"
     echo "               --model-dir <Dexter-1-0.8B snapshot> --device cuda:0"
+fi
+
+echo "== 6c. portal consent: background input, one-time (v9/v11) =="
+PORTAL_TOKEN="$HOME/.local/share/dexiwa/portal_restore_token"
+if [ -f "$PORTAL_TOKEN" ]; then
+    echo "[ok] GNOME portal consent persisted (restore token on disk) —"
+    echo "     the cat injects keyboard/mouse through RemoteDesktop WITHOUT"
+    echo "     hijacking your cursor; no dialog until revoked"
+else
+    echo "[..] first click/type shows the one-time GNOME dialog — Allow and"
+    echo "     it never asks again (token persisted at $PORTAL_TOKEN)"
 fi
 
 echo "== 7. the voice files are on disk =="

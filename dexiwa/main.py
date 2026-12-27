@@ -281,6 +281,24 @@ def run_check(cfg) -> int:
     if backend == "wayland":
         print("[info] Wayland: the eyes need grim, the hands need ydotool:")
         print("       sudo pacman -S grim ydotool && systemctl --user enable --now ydotoold")
+    # ---- v11: the element hands (AT-SPI) + the echo/STT hygiene ----
+    try:
+        from .platform import atspi as _atspi
+
+        if _atspi.AtspiHands.available():
+            print("[ok] element hands: AT-SPI binding live "
+                  "(read_elements / click_element / type_into_element)")
+        else:
+            print("[info] element hands OFF — to enable: "
+                  "sudo pacman -S at-spi2-core python3-gi && "
+                  "gsettings set org.gnome.desktop.interface "
+                  "toolkit-accessibility true, then restart the apps "
+                  "(vision lane keeps covering clicks)")
+    except Exception:
+        pass
+    print(f"[info] echo guard: {'on' if getattr(cfg, 'echo_guard', True) else 'off'}; "
+          f"VAD threshold {getattr(cfg, 'stt_vad_threshold', 0.42)} "
+          f"(stt_* knobs in config.json tune the ears)")
     from . import platform
     act = platform.actuator() if platform is not None else None
     if act is not None:

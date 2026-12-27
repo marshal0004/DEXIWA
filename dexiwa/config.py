@@ -52,6 +52,22 @@ class Config:
     stt_model: str = "stt-whisper-base"  # opensky's verified default class (was tiny)
     stt_language: str = ""            # "" = auto-detect; ISO code pins it ("en", "hi", ...)
     stt_compute: str = "int8"          # kept for old config.json files (ignored now)
+
+    # ---- v11: STT accuracy knobs (the "mistaken words" complaint) ----
+    # Silero VAD: 0.5 clipped quiet onsets on a laptop mic (the first word
+    # of the sentence then hallucinated). 0.42 opens earlier; the whisper
+    # hallucination guard is the backstop for the extra noise it admits.
+    stt_vad_threshold: float = 0.42    # Silero speech-prob gate (0.3 noisier / 0.5 stricter)
+    stt_min_silence: float = 0.3       # s of silence before a segment closes (was 0.1: mid-word cuts)
+    stt_min_speech: float = 0.1        # s of speech before a segment opens (was 0.06: keys/clicks opened it)
+    stt_pad_silence: float = 0.2       # s of silence glued to each decode (clipped onsets hallucinate)
+    stt_hallucination_guard: bool = True  # drop whisper's phantom short-burst transcripts
+    # self-echo guard (JARVIS core/echo.py doctrine, text domain): transcripts
+    # that repeat what the cat just said within this window are dropped.
+    echo_guard: bool = True
+    # element hands (v11): prefer AT-SPI element tools over coordinate clicks
+    # in the tool descriptions handed to the brain.
+    atspi_tools: bool = True
     tts_voice: str = ""                # piper voice name or .onnx path; "" = auto
     data_dir: str = ""
     think_for_actions: bool = False   # DEPRECATED, ignored: brain ALWAYS runs think=False

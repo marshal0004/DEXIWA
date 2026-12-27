@@ -60,6 +60,34 @@ ollama serve               # or enable the systemd service
 
 ## 4. First run — what downloads, what you should SEE
 
+### 4a. The element hands (v11, optional but recommended — 0 GB)
+
+```bash
+sudo pacman -S at-spi2-core python3-gi
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+```
+
+then RESTART the apps you want the cat to control (Firefox publishes its
+accessibility tree on next launch). The brain can then click/type controls
+BY NAME (`read_elements` → `click_element('Search')`) with the exact
+rectangles the OS reports — no coordinate guessing, no model. Without it
+the vision lane (screenshot + cloud eyes) keeps covering clicks.
+
+### 4b. The ears — tuning the accuracy (v11 defaults are the fix)
+
+| knob (config.json) | default | what it fixes |
+| --- | --- | --- |
+| `stt_vad_threshold` | 0.42 | 0.5 clipped quiet onsets → first word hallucinated |
+| `stt_min_silence` | 0.3 | 0.1 cut words mid-syllable |
+| `stt_min_speech` | 0.1 | 0.06 opened sentences on keyboard clicks |
+| `stt_pad_silence` | 0.2 | clipped onsets hallucinate; silence pads the decode |
+| `stt_hallucination_guard` | true | drops "Thank you." phantoms on noise blips |
+| `stt_language` | "en" | set "hi" for Hindi, "auto" for mixed speech |
+
+Louder room / mic picks up fans: raise `stt_vad_threshold` to 0.5–0.6.
+Still missing words at low volume: lower to 0.35. If the cat answers its
+own voice, that is what `echo_guard: true` (default) now catches.
+
 ```bash
 python -m dexiwa.main
 ```
