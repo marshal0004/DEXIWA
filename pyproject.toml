@@ -19,6 +19,10 @@ hands = [
     "pynput>=1.7",             # input backend + keysym table
     "mss>=9.0",                # fast in-process screenshots
 ]
+dexter = [
+    "websockets>=12",           # v106 worker client (DeskDive motor/dexter port)
+    "msgpack>=1.0",             # the v106 binary packet codec
+]
 gui = ["PyQt6>=6.6"]
 dev = ["pytest>=8.0"]
 
