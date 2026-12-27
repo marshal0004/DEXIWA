@@ -54,6 +54,15 @@ def _default_request(url: str, body: dict | None) -> dict:
         raise OllamaError(f"bad JSON from {url}: {e}")
 
 
+#: v8 watchdog budget: one brain call may take at most this long. Healthy
+#: qwen3.5:4b streams on the live box finished in 6-38 s per round (the
+#: 2026-12-27 log); 90 s = ~2.4x the slowest observed turn, and the two
+#: failure modes it bounds (stalled socket, slow-forever generation with
+#: think=False emitting deliberation) each held the busy lane FOREVER.
+#: Overridable via cfg.brain_timeout_s / OllamaClient(..., timeout=...).
+STREAM_TIMEOUT_S = 90.0
+
+
 def _default_stream_request(url: str, body: dict):
     """POST and yield parsed NDJSON chunks (one dict per line)."""
     req = urllib.request.Request(
@@ -63,11 +72,13 @@ def _default_stream_request(url: str, body: dict):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=600) as resp:
+        with urllib.request.urlopen(req, timeout=STREAM_TIMEOUT_S) as resp:
             for line in resp:
                 line = line.strip()
                 if line:
                     yield json.loads(line.decode())
+    except TimeoutError as e:  # v8: stalled stream, not a dead server
+        raise OllamaError(f"brain stream timed out after {STREAM_TIMEOUT_S:g}s: {e}")
     except urllib.error.HTTPError as e:
         raise OllamaError(f"HTTP {e.code} from {url}: {e.read().decode()[:200]}")
     except urllib.error.URLError as e:
@@ -148,8 +159,12 @@ def normalize_tool_calls(reply: dict) -> dict:
 
 class OllamaClient:
     def __init__(self, base_url: str, request: RequestFn = _default_request,
-                 stream_request: StreamFn | None = None):
+                 stream_request: StreamFn | None = None,
+                 timeout: float = STREAM_TIMEOUT_S):
         self.base = base_url.rstrip("/")
+        #: v8: wall-clock budget for ONE streamed brain call; exceeded ->
+        #: OllamaError -> the agent apologizes and the busy lane releases
+        self.timeout = float(timeout)
         self.request = request
         # 2026-12-25 root cause (RC-4): production built the client with NO
         # stream_request, so stream_chat silently fell back to a blocking
@@ -209,7 +224,20 @@ class OllamaClient:
         final: dict = {}
         content_parts: list[str] = []
         has_tool_calls = False
+        # v8 watchdog: the "check my IP" turn of 2026-12-27 produced NO
+        # output for 2m13s+ while holding the busy lock -- either a
+        # stalled socket or a think=False generation dragging toward
+        # num_predict. Bounded here regardless of cause; the agent
+        # speaks an apology and the turn unwinds normally.
+        import time as _time
+
+        deadline = _time.monotonic() + self.timeout
         for chunk in self.stream_request(f"{self.base}/api/chat", body):
+            if _time.monotonic() > deadline:
+                raise OllamaError(
+                    f"brain call exceeded {self.timeout:g}s (watchdog); "
+                    "is ollama busy or the model too slow?"
+                )
             if not isinstance(chunk, dict):
                 continue
             msg = chunk.get("message")

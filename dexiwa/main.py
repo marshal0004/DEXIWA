@@ -41,7 +41,9 @@ def detect_backend() -> str:
 
 def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     """Assemble the full agent. Pure wiring; safe to call headless."""
-    client = OllamaClient(cfg.ollama_url)
+    # v8: the watchdog budget from config (cfg.brain_timeout_s, default 90)
+    client = OllamaClient(cfg.ollama_url,
+                           timeout=float(getattr(cfg, "brain_timeout_s", 90.0)))
     from .tools.registry import Registry
 
     registry = Registry()

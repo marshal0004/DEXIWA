@@ -259,3 +259,20 @@ When something misbehaves, close dexiwa and send the last session from
 `conversation.txt` (from `=== dexiwa session` to `=== session closed`) —
 that single block answers "was it the mic, the model, or the hands?"
 without any guesswork. The file is gitignored; delete it any time.
+
+## 11. v8 fixes from the 2026-12-27 conversation.txt
+
+- **"launch failed: process exited immediately (code 0)"** — that was a
+  FALSE failure: the launcher handed the request to the already-running
+  instance (localdive `_launch` semantics). rc 0 = success now.
+- **URLs opened in the wrong browser** — open_url used xdg-open, which
+  goes to the DEFAULT browser. It now takes `browser="firefox"`; the brain
+  passes it whenever you name a browser.
+- **"the screen is completely blank" on GNOME** — grim cannot capture on
+  GNOME at all. The cat now calls GNOME Shell's own screenshot API via
+  gdbus (zero new packages) before falling back.
+- **The cat answered coughs with 4B turns** — "(coughing)", "Ah", "IP",
+  "7" are noise, silently ignored now (zero model calls).
+- **Eternal "thinking ..." holding the busy lane** — every brain call is
+  bounded by a 90 s watchdog (cfg.brain_timeout_s); a stalled/slow
+  stream becomes an apology, not a frozen cat.

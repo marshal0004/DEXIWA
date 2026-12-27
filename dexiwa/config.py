@@ -47,6 +47,8 @@ class Config:
     brain_model: str = "qwen3.5:4b"         # big brain (chat + tools + VLM)
     vision_model: str = "qwen3.5:4b"        # eyes (same hybrid weights)
     num_predict: int = 300          # hard generation cap: no more minute-long CoT
+    brain_timeout_s: float = 90.0    # v8 watchdog: one brain call max; stalled/slow
+                                    # streams become an apology, not eternal thinking
     stt_model: str = "stt-whisper-base"  # opensky's verified default class (was tiny)
     stt_language: str = ""            # "" = auto-detect; ISO code pins it ("en", "hi", ...)
     stt_compute: str = "int8"          # kept for old config.json files (ignored now)

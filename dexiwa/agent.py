@@ -57,6 +57,42 @@ _SENTENCE_SPLIT_RE = _re.compile(
 # deliberation prose markers (shared spec with prompts.final_answer)
 from .prompts import _DELIBERATION_RX  # noqa: E402  (single source of truth)
 
+# ---- v8: the noise gate (micro-fillers never wake the 4B brain) ----
+# whisper emits paralinguistic events as bracketed text -- "(coughing)",
+# "(crashing)", "(music)" -- and hallucinates micro-fillers on room noise
+# ("Ah", "IP", "7"). In the 2026-12-27 live log each of those burned a
+# 10-30 s 4B turn answering garbage ("Hello there! Did you need some help"
+# to "Ah"). Reference pattern: localdive's instant parser (agent/instant.py
+# "No model decides anything here") and Dive Makeup micro-commands -- cheap
+# inputs are filtered before any model is paid for.
+_NON_SPEECH_RE = _re.compile(r"^\W*\([^)]*\)\W*$")  # "(coughing)"
+_MICRO_FILLERS = frozenset({
+    "ah", "aah", "oh", "ooh", "uh", "uhh", "um", "umm", "er", "erm",
+    "eh", "hmm", "hm", "huh", "mm", "mmm", "oof", "ugh", "ehh", "ohh",
+    "aa", "hh", "hee", "ew", "eew", "pff", "pfft", "tsk", "tut", "duh",
+    "grr", "hmph", "shh", "whew", "wow", "ow", "ouch", "oops", "oopsy",
+})
+
+
+def _is_non_speech(text: str) -> bool:
+    """True for whisper paralinguistic events and micro-filler noise.
+
+    Smalltalk (hi/hey/ok...) is checked BEFORE this gate in handle(), so
+    short real greetings are never dropped. Pure; never raises.
+    """
+    t = _re.sub(r"[.,!?\"']+", "", str(text or "")).strip().casefold()
+    t = " ".join(t.split())
+    if not t:
+        return True
+    if _NON_SPEECH_RE.match(t):  # "(coughing)" -- a sound, not words
+        return True
+    if len(t) < 3:  # "7", "ip", single letters -- never a command
+        # conversation answers ("ok", "no", "hi") are NOT noise: they
+        # acknowledge the cat's own suggestions; is_smalltalk() and the
+        # brain handle them. Only unpronounceable fragments die here.
+        return t not in ("ok", "no", "hi", "yo", "go", "up", "do")
+    return " " not in t and t in _MICRO_FILLERS  # a lone "ah"
+
 
 class Cancelled(Exception):
     """Raised inside a running turn when a newer utterance takes over.
@@ -152,7 +188,16 @@ class Agent:
         and reports failure while the app is visibly open. Pattern:
         opensky app/linux.js:127-135 (spawn detached + unref), localdive
         actions/apps.py:69-88 (Popen start_new_session, DEVNULL stdio).
-        Liveness probe: 1s after spawn, still running = success."""
+
+        v8 live fix (2026-12-27 log): exit code 0 within the probe window
+        is SUCCESS, not failure — localdive's _launch semantics (apps.py:
+        fire-and-forget, Linux launchers exit 0 after handing the request
+        to the already-running instance). Live failure this killed: "open
+        firefox" while Firefox was already open — /usr/lib/firefox/firefox
+        IPCs the running instance and exits 0 — the probe read that as
+        'launch failed: process exited immediately (code 0)' and the brain
+        retried 3+ times per turn while Firefox sat open. Only a NON-zero
+        exit (or a missing binary) is a failure."""
         import subprocess
 
         try:
@@ -171,6 +216,11 @@ class Agent:
         rc = p.poll()
         if rc is None:
             return {"ok": True, "pid": p.pid}
+        if rc == 0:
+            # launcher exited cleanly = it handed off to the running
+            # instance (localdive _launch: rc 0 IS success on Linux)
+            return {"ok": True, "pid": p.pid, "handed_off": True,
+                    "note": "already running; request handed off"}
         return {"ok": False, "error": f"process exited immediately (code {rc})"}
 
     def set_backend(self, backend: str):
@@ -281,6 +331,14 @@ class Agent:
                 self._log_latency("smalltalk", clocks, [], True)
                 get_convo().route("smalltalk", clocks["spoken"] - clocks["wake"])
                 return {"spoken": spoken, "actions": [], "route": "smalltalk"}
+            # -- Layer 0a2 (v8): the noise gate. Whisper paralinguistic events
+            # ("(coughing)", "(crashing)") and micro-fillers ("Ah", "IP", "7")
+            # are sounds, not requests: silent ignore, zero model calls. The
+            # 2026-12-27 log burned a 10-30 s 4B turn on each of these. --
+            if _is_non_speech(text):
+                self._log_latency("noise", clocks, [], True)
+                get_convo().route("noise (ignored)", _now() - clocks["wake"])
+                return {"spoken": "", "actions": [], "route": "noise"}
             # -- Layer 0b: instant grammar, zero model calls --
             hit = self.grammar.match(text)
             if hit is not None:

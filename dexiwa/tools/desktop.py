@@ -203,22 +203,41 @@ def open_app(ctx: ToolContext, args: dict) -> dict:
 
 
 def open_url(ctx: ToolContext, args: dict) -> dict:
+    """Open a URL, optionally in a NAMED browser.
+
+    v8 live fix (2026-12-27 log): open_url went through xdg-open, which
+    opens the URL in the DEFAULT browser -- on the user's box that is
+    Chromium, so "search youtube" (asked while Firefox was open) landed
+    in Chrome while the cat insisted it was using Firefox. Localdive's
+    open_target (actions/apps.py) resolves the spoken browser to its
+    launcher first; we do the same when the brain passes browser="firefox":
+    ["/usr/lib/firefox/firefox", url] -- firefox remote semantics open a
+    new tab in the RUNNING instance and exit 0 (= success since the v8
+    spawn fix). xdg-open stays the default when no browser is named."""
     url = str(args.get("url", "")).strip()
     if not re.match(r"^(https?://)?[\w.-]+\.[A-Za-z]{2,}(/.*)?$", url):
         return {"ok": False, "error": f"invalid_url: {url}"}
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    browser = str(args.get("browser", "") or "").strip()
     argv = ["xdg-open", url]
+    via = "xdg-open (default browser)"
+    if browser:
+        plan = resolve_app(browser)
+        if "error" in plan:
+            return {"ok": False, "error": plan["error"]}
+        argv = plan["argv"] + [url]  # e.g. firefox <url> -> new tab
+        via = plan.get("via", browser)
     spawn = getattr(ctx, "spawn", None)
     if spawn is not None:
         res = spawn(argv)
         if not res.get("ok"):
             return {"ok": False, "error": f"open failed: {res.get('error', 'spawn failed')}"}
-        return {"ok": True, "url": url, "pid": res.get("pid")}
+        return {"ok": True, "url": url, "browser": via, "pid": res.get("pid")}
     code, out, err = ctx.run(argv)
     if code != 0:
         return {"ok": False, "error": f"open failed: {err.strip()[:120]}"}
-    return {"ok": True, "url": url}
+    return {"ok": True, "url": url, "browser": via}
 
 
 # ---- input: platform XTEST first, subprocess fallback (kept verbatim) ----
@@ -707,10 +726,15 @@ def register_desktop_tools(registry, vision=None) -> None:
     )
     registry.register(
         "open_url",
-        "Open a website or URL in the default browser (youtube.com, https://...).",
+        "Open a website or URL in the default browser, or in a specific "
+        "browser via the 'browser' argument (firefox, chromium) when the "
+        "user names one -- never silently open the wrong browser.",
         {
             "type": "object",
-            "properties": {"url": {"type": "string", "minLength": 3, "maxLength": 500}},
+            "properties": {
+                "url": {"type": "string", "minLength": 3, "maxLength": 500},
+                "browser": {"type": "string", "minLength": 2, "maxLength": 32},
+            },
             "required": ["url"],
             "additionalProperties": False,
         },

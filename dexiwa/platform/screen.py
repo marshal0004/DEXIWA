@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -131,6 +132,40 @@ WAYLAND_TOOLS: tuple[tuple[str, Callable[[str], list[str]]], ...] = (
 )
 
 
+#: GNOME Shell's own screenshot D-Bus API -- exactly what gnome-screenshot
+#: calls internally (gnome-screenshot/src/screenshot-utils, GNOME 3.10+).
+#: Works on EVERY GNOME Wayland session with ZERO extra packages: gdbus
+#: ships with glib, which GNOME always installs. grim cannot work on GNOME
+#: (the live 2026-12-27 failure: "compositor doesn't support the screen
+#: capture protocol"), and gnome-screenshot/spectacle are optional packages
+#: nobody had installed. The method returns (success, filename_used) as
+#: gdbus stdout "(true, '/path')" -- the shell may write to its own path.
+GNOME_SHELL_SHOT = [
+    "gdbus", "call", "--session",
+    "--dest", "org.gnome.Shell.Screenshot",
+    "--object-path", "/org/gnome/Shell/Screenshot",
+    "--method", "org.gnome.Shell.Screenshot.Screenshot",
+    # args: include_cursor=true flash=false filename
+]
+
+
+def _gnome_shell_capture(runner, which, path) -> tuple[bool, str | None, str]:
+    """Try GNOME Shell's D-Bus screenshot; (ok, image_path, error).
+
+    Never raises; pure stdlib. On non-GNOME sessions org.gnome.Shell is
+    absent and gdbus exits non-zero quickly (the cascade just moves on)."""
+    if which("gdbus") is None:
+        return False, None, "gdbus not installed"
+    code, out, err = runner(GNOME_SHELL_SHOT + ["true", "false", path], 12.0)
+    if code != 0:
+        return False, None, (err or out or "gdbus call failed").strip()[:80]
+    m = re.search(r"true,\s*'(/[^']+)'", out or "")
+    used = m.group(1) if m else path
+    if used and os.path.exists(used) and os.path.getsize(used) > 0:
+        return True, used, ""
+    return False, None, f"no image (stdout: {(out or '').strip()[:60]})"
+
+
 class WaylandScreen:
     """Screenshot capture through the compositor's own tools.
 
@@ -203,6 +238,38 @@ class WaylandScreen:
             finally:
                 with suppress(OSError):
                     os.unlink(path)
+        # v8: GNOME Shell's own D-Bus API (gdbus, zero packages) -- the
+        # capture path for GNOME sessions where grim cannot work at all
+        # (2026-12-27 live failure: "compositor doesn't support the screen
+        # capture protocol" + gnome-screenshot/spectacle not installed).
+        if self._method != "gnome-shell":
+            fd2, path2 = tempfile.mkstemp(suffix=".png", prefix="dexiwa-shot-")
+            os.close(fd2)
+            try:
+                ok, used, gnome_err = _gnome_shell_capture(
+                    self._runner, self._which, path2
+                )
+                if ok and used:
+                    try:
+                        image = Image.open(used)
+                        image.load()
+                    except Exception:
+                        errors.append("gnome-shell: unreadable PNG")
+                    else:
+                        image = image.convert("RGB")
+                        self._method = "gnome-shell"
+                        return Shot(
+                            image=image, monitor=1, origin=(0, 0), scale=1.0,
+                            display_scale=_env_display_scale() or 1.0,
+                        )
+                else:
+                    errors.append(f"gnome-shell: {gnome_err}")
+            finally:
+                with suppress(OSError):
+                    os.unlink(path2)
+                if used and used != path2:
+                    with suppress(OSError):
+                        os.unlink(used)
         # last resort: the XWayland grab (X clients only) is still better than
         # nothing when no compositor tool is installed
         if self._mss_fallback is not None:
@@ -221,7 +288,7 @@ class WaylandScreen:
         raise RuntimeError(
             "no Wayland capture worked — tried: " + "; ".join(errors or ["nothing installed"])
             + ". Install one of: grim (Hyprland/sway), gnome-screenshot (GNOME),"
-            " spectacle (KDE)"
+            " spectacle (KDE), or gdbus on GNOME (org.gnome.Shell.Screenshot)"
         )
 
 
