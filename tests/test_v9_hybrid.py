@@ -169,12 +169,68 @@ class TestFastpathSearchRule:
 
         hit = match("search arch linux on google")
         assert hit is not None and hit["tool"] == "web_search"
-        # the FULL utterance goes to the parser (verb + engine included)
-        assert hit["args"]["query"] == "search arch linux on google"
+        # v12.3 (localdive donor, commands.py:796 _search): the grammar
+        # passes the CLEAN query; the verb never rides inside it. The
+        # engine still parses from the tail ("X on google").
+        assert hit["args"]["query"] == "arch linux on google"
+        assert "engine" not in hit["args"]
         hit = match("google pacman hooks")
         assert hit is not None and hit["tool"] == "web_search"
+        # engine-first shapes carry the engine in its own slot
+        assert hit["args"] == {"query": "pacman hooks", "engine": "google"}
         hit = match("youtube lofi")
         assert hit is not None and hit["tool"] == "web_search"
+        assert hit["args"] == {"query": "lofi", "engine": "youtube"}
+
+    def test_search_verb_never_leaks_into_the_query(self):
+        from dexiwa.fastpath import match
+
+        # live 2026-12-27: the tool log showed
+        # web_search({'query': 'search youtube in firefox now'})
+        hit = match("search youtube in firefox now")
+        assert hit is not None and hit["tool"] == "web_search"
+        assert not hit["args"]["query"].startswith("search")
+        assert hit["args"]["query"] == "youtube in firefox now"
+        # politeness/trailer stripping still happens downstream
+        hit = match("search for arch linux wallpapers please")
+        assert hit["args"]["query"] == "arch linux wallpapers please"
+        hit = match("look up pacman hooks")
+        assert hit["args"]["query"] == "pacman hooks"
+        hit = match("ddg privacy tools")
+        assert hit["args"] == {"query": "privacy tools", "engine": "duckduckgo"}
+
+    def test_fastpath_args_still_land_the_right_engine_url(self, monkeypatch):
+        from dexiwa.fastpath import match
+        from dexiwa.tools.websearch import ENGINES, web_search
+
+        opened = []
+
+        def fake_open(ctx, args):
+            opened.append(args)
+            return {"ok": True, "url": args["url"], "browser": args.get("browser", "")}
+
+        monkeypatch.setattr("dexiwa.tools.desktop.open_url", fake_open)
+
+        class Ctx:
+            state = {}
+
+        # end-to-end: fastpath args -> web_search() -> engine URL. The verb
+        # split must not lose the engine or the search terms.
+        for text, engine, terms in (
+            ("search arch linux on google", "google", "arch linux"),
+            ("google pacman hooks", "google", "pacman hooks"),
+            ("youtube lofi", "youtube", "lofi"),
+            ("search youtube in firefox now", "youtube", "in firefox"),
+            ("search lofi beats on youtube", "youtube", "lofi beats"),
+        ):
+            hit = match(text)
+            assert hit is not None, text
+            res = web_search(Ctx(), dict(hit["args"]))
+            assert res.get("ok"), (text, res)
+            assert res["engine"] == engine, text
+            assert res["query"] == terms, text
+            assert res["url"] == ENGINES[engine] + terms.replace(" ", "+"), text
+        assert len(opened) == 5
 
     def test_multi_step_search_escalates_to_the_brain(self):
         from dexiwa.fastpath import match

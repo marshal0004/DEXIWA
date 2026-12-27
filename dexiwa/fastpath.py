@@ -69,6 +69,30 @@ def _scroll_args(m: re.Match) -> dict | None:
     return {"dy": _SCROLL_STEP * times}
 
 
+def _search_args(m: re.Match) -> dict | None:
+    """Clean query + explicit engine for the web_search tool.
+
+    localdive donor (src/localdive/agent/commands.py:796 _search): the
+    grammar hands the tool the CLEAN query text and the engine in its own
+    slot -- the instruction verb NEVER rides inside the query. Live
+    failure (2026-12-27): fastpath passed the full utterance, so the tool
+    log showed web_search({'query': 'search youtube in firefox now'}) --
+    the "search" verb leaked into the search terms. Engine verbs
+    ("google X", "youtube X") become the explicit `engine` arg the
+    web_search schema already defines; bare verbs ("search", "look up")
+    are simply dropped. Reversed ("X on youtube") and politeness
+    ("please", "now") shapes are still parsed downstream by
+    websearch.parse_search.
+    """
+    from .tools.websearch import _ENGINE_WORDS
+
+    verb = m.group("verb").lower()
+    args: dict = {"query": m.group("q").strip()}
+    if verb in _ENGINE_WORDS:
+        args["engine"] = _ENGINE_WORDS[verb]
+    return args
+
+
 def _open_args(m: re.Match) -> dict | None:
     app = m.group("app").strip().rstrip(".!? ")
     if not app:
@@ -96,12 +120,15 @@ _RULES: list[tuple[re.Pattern, str, object]] = [
     # tools/websearch.py). "search X", "search X on google", "google X",
     # "youtube X" build a real engine URL and open the RIGHT browser —
     # the live failure was "search ..." falling to open_url(youtube.com)
-    # in the default (wrong) browser. The FULL utterance is passed so the
-    # parser sees the verb + engine; it extracts both.
+    # in the default (wrong) browser.
+    # v12.3 (localdive donor, agent/commands.py:796 _search): the verb is
+    # CAPTURED and dropped (or becomes the explicit `engine` arg for
+    # engine-first shapes) instead of riding inside the query — the live
+    # log showed web_search({'query': 'search youtube in firefox now'}).
     (re.compile(
-        r"^(?:search(?: for)?|look up|google|youtube|ddg|duckduckgo|bing)"
+        r"^(?P<verb>search(?: for)?|look up|google|youtube|ddg|duckduckgo|bing)"
         r" (?P<q>.{2,200})$"
-    ), "web_search", lambda m: {"query": m.group(0)}),
+    ), "web_search", _search_args),
     (re.compile(r"^open (?P<app>[a-z0-9][a-z0-9 ._+-]{0,30})$"), "open_app", _open_args),
     (re.compile(r"^scroll (up|down)(?: (?P<n>\d{1,2}))?$"), "scroll", _scroll_args),
     (re.compile(r"^next tab$"), "press_key", lambda m: {"combo": "ctrl+tab"}),
