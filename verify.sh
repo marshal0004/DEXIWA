@@ -364,7 +364,7 @@ from dexiwa.platform.interfaces import Shot
 from PIL import Image
 
 url = sys.argv[1].rstrip("/")
-image = Image.new("RGB", (960, 540), (30, 120, 200))
+image = Image.new("RGB", (1344, 756), (30, 120, 200))
 buf = io.BytesIO()
 image.save(buf, format="JPEG", quality=90)
 body = {
@@ -390,7 +390,7 @@ except Exception as e:
     raise SystemExit
 shot = Shot(image=image, monitor=1, origin=(0, 0), scale=1.0)
 point = parse_uitars(text, shot, image.size)
-if point.found and 0 <= point.x <= 960 and 0 <= point.y <= 540:
+if point.found and 0 <= point.x <= 1344 and 0 <= point.y <= 756:
     print(f"ok grounded ({point.x}, {point.y}) from {text.strip()[:40]!r}")
 else:
     print(f"no_position: the server answered {text.strip()[:60]!r}")
@@ -403,7 +403,10 @@ PY
                       echo "       every other tool are unaffected; this is not a failure)" ;;
         *)    echo "[!!] UI-TARS server answered but gave no usable position —"
               echo "     $uitars_probe"
-              echo "     check the model files (UI-TARS-2B GGUF + mmproj) and --mmproj"
+              echo "     check the model files (UI-TARS-2B GGUF + mmproj) and --mmproj;"
+              echo "     the server must run with --image-min-tokens 1024 --image-max-tokens 1536"
+              echo "     (llama.cpp #16842: Qwen-VL grounding needs >= 1024 image tokens, and"
+              echo "     dexiwa's coordinate math assumes the server does not resize the frame)"
               fail ;;
     esac
 else

@@ -405,8 +405,23 @@ class TestSmartResize:
     def test_localdive_pinned_values(self):
         # localdive tests/test_grounding.py:109-119 pin
         assert smart_resize(500, 1000) == (504, 1008)
-        # the T2 frame: 960x540 snaps to the 28-px grid
+        # the old T2 frame: 960x540 snaps to the 28-px grid
         assert smart_resize(540, 960) == (532, 952)
+
+    def test_the_v1241_frame_is_28_safe_and_window_sized(self):
+        # v12.4.1 T2 frame: 1344x756 is already on the 28-grid (identity),
+        # 1296 image tokens -- above the 1024-token grounding floor of
+        # llama.cpp #16842 and inside the no-resize window
+        # [1024*784, 1536*784] = [802816, 1204224] px
+        assert smart_resize(756, 1344) == (756, 1344)
+        w, h = smart_resize(756, 1344)
+        assert 1024 <= (w * h) // 784 <= 1536
+
+    def test_the_v1241_roi_is_28_safe_and_window_sized(self):
+        # v12.4.1 T3 crop: 952x952 (28|34), 1156 image tokens, in-window
+        assert smart_resize(952, 952) == (952, 952)
+        w, h = smart_resize(952, 952)
+        assert 1024 <= (w * h) // 784 <= 1536
 
 
 class TestParseUITars:
@@ -481,6 +496,28 @@ class TestROICrop:
 
         point = place([0.5, 0.5], crop)
         assert (point.x, point.y) == (40, 35)  # offset add-back, exact
+
+    def test_the_box_slides_whole_at_the_edges(self):
+        # v12.4.1: an edge-clamped crop would be smaller than size_px,
+        # fall outside the server's no-resize window, and get resized by
+        # llama-server (breaking the parser). The box must SLIDE and stay
+        # EXACTLY size_px x size_px, cursor at the corner included.
+        image = Image.new("RGB", (200, 200), (10, 90, 160))
+        shot = Shot(image, 1, (0, 0), 1.0)
+        crop = close_up(shot, (10, 10), 100)  # cursor at the top-left corner
+        assert crop is not None
+        assert crop.image.size == (100, 100)  # WHOLE, not a 60x60 clamp
+        assert crop.origin == (0, 0)
+        crop2 = close_up(shot, (195, 195), 100)  # bottom-right corner
+        assert crop2.image.size == (100, 100)
+        assert crop2.origin == (100, 100)
+
+    def test_none_when_the_frame_cannot_hold_the_box(self):
+        # a frame smaller than the box: no crop (the caller falls back to
+        # the full screen) -- never a resized-by-the-server partial crop
+        image = Image.new("RGB", (80, 80), (0, 0, 0))
+        shot = Shot(image, 1, (0, 0), 1.0)
+        assert close_up(shot, (40, 40), 100) is None
 
 
 class TestGlide:
@@ -572,14 +609,20 @@ def _frame(w=1920, h=1080):
 
 class TestUITarsHand:
     def test_locate_full_screen_t2_rescale(self):
-        # T2: the model sees the 960x540 fit; the answer maps back to the
-        # 1920x1080 desktop through the Shot contract
-        http, bodies = _fake_http("Action: click(start_box='(476,266)')")
+        # T2 (v12.4.1): the 1920x1080 frame lands EXACTLY on the 1344x756
+        # fit (1296 image tokens, inside the no-resize window); the model
+        # answers in the 28-grid space of what we sent (1344x756 is already
+        # on the grid), and the answer maps back to the 1920x1080 desktop
+        # through the Shot contract
+        http, bodies = _fake_http("Action: click(start_box='(672,378)')")
         frame = _frame()
         hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
         point = hand.locate("the center of the screen")
         assert point.found, point.note
         assert (point.x, point.y) == (960, 540)
+        # the sent image IS the 1344x756 fit, inside the window
+        sent = bodies[0]["messages"][0]["content"][0]["image_url"]["url"]
+        assert sent.startswith("data:image/jpeg;base64,")
         # T1: the request carries the System-1 sampling contract
         body = bodies[0]
         assert body["max_tokens"] == 18
@@ -589,12 +632,64 @@ class TestUITarsHand:
         assert content[0]["type"] == "image_url"  # image first
         assert content[1]["text"] == build_uitars_prompt("the center of the screen")
 
+    def test_fit_sends_the_exact_window_safe_frame(self):
+        # the image on the wire must be 1344x756 for a 16:9 1920x1080
+        # capture, and its 28-grid pixel count must sit inside
+        # [802816, 1204224] so llama-server passes it through untouched
+        import base64
+        import io as _io
+
+        from PIL import Image as _Image
+
+        http, bodies = _fake_http("Action: click(start_box='(672,378)')")
+        hand = UITarsHand("http://x", frame_source=lambda: _frame(), http=http)
+        hand.locate("the center")
+        raw = bodies[0]["messages"][0]["content"][0]["image_url"]["url"]
+        payload = base64.b64decode(raw.split(",", 1)[1])
+        sent = _Image.open(_io.BytesIO(payload))
+        assert sent.size == (1344, 756)
+        h, w = smart_resize(sent.size[1], sent.size[0])
+        assert 802816 <= w * h <= 1204224
+
+    def test_fit_preserves_aspect_for_non_16_9(self):
+        # place() maps BOTH axes through the one scale: a stretched fit
+        # would displace every click on a 16:10 display. The center of a
+        # 1920x1200 frame must map to desktop (960, 600), not (960, 540).
+        frame = _frame(1920, 1200)
+        # the model answers the center of whatever 28-grid image it saw
+        http, bodies = _fake_http("Action: click(start_box='(644,392)')")
+        hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
+        point = hand.locate("the center")
+        assert point.found, point.note
+        assert (point.x, point.y) == (960, 600)
+
+    def test_fit_leaves_an_in_window_frame_untouched(self):
+        # a 1366x768 capture is already inside the no-resize window
+        # (1372x756 on the 28-grid = 1037232 px): send it AS IS -- no
+        # resize, no quality loss, still 1325 image tokens
+        frame = _frame(1366, 768)
+        http, bodies = _fake_http("Action: click(start_box='(686,378)')")
+        hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
+        point = hand.locate("the center")
+        assert point.found, point.note
+        assert (point.x, point.y) == (683, 384)  # the center of 1366x768
+        # the sent image is the ORIGINAL size (no _fit resize happened)
+        import base64
+        import io as _io
+
+        from PIL import Image as _Image
+
+        raw = bodies[0]["messages"][0]["content"][0]["image_url"]["url"]
+        payload = base64.b64decode(raw.split(",", 1)[1])
+        assert _Image.open(_io.BytesIO(payload)).size == (1366, 768)
+
     def test_locate_roi_first_then_full_screen_fallback(self):
         # T3: a not-found on the cursor crop falls back to the full screen
-        # (localdive's looks cascade)
+        # (localdive's looks cascade). The 952x952 crop slides whole around
+        # the center cursor of a 1920x1080 frame and stays in-window.
         answers = iter([
             {"choices": [{"message": {"content": "Action: wait()"}}]},
-            {"choices": [{"message": {"content": "Action: click(start_box='(476,266)')"}}]},
+            {"choices": [{"message": {"content": "Action: click(start_box='(672,378)')"}}]},
         ])
         bodies = []
 
@@ -610,8 +705,20 @@ class TestUITarsHand:
         assert (point.x, point.y) == (960, 540)
         assert len(bodies) == 2  # crop first, full screen second
 
+    def test_roi_look_is_skipped_when_outside_the_window(self):
+        # v12.4.1: a custom roi_px whose crop falls outside the no-resize
+        # window would be resized by the server (broken parser math) --
+        # the island skips the crop and goes straight to the full screen
+        http, bodies = _fake_http("Action: click(start_box='(672,378)')")
+        frame = _frame()
+        hand = UITarsHand("http://x", frame_source=lambda: frame, http=http,
+                          roi_px=56)  # 56x56 = 3136 px, far below the window
+        point = hand.locate("the button next to it", roi_center=(960, 540))
+        assert point.found, point.note
+        assert len(bodies) == 1  # ONLY the full screen was sent
+
     def test_click_glides_then_presses(self):
-        http, _ = _fake_http("Action: click(start_box='(476,266)')")
+        http, _ = _fake_http("Action: click(start_box='(672,378)')")
         frame = _frame()
         hands = _RecordingHands(start=(0, 0))
         hand = UITarsHand("http://x", frame_source=lambda: frame,
@@ -640,11 +747,13 @@ class TestIslandDoor:
         class Cfg:
             uitars_url = "http://127.0.0.1:8080/v1"
             uitars_model = "ui-tars-2b"
-            uitars_width = 960
-            uitars_height = 540
-            uitars_roi_px = 400
+            uitars_width = 1344
+            uitars_height = 756
+            uitars_roi_px = 952
             uitars_max_tokens = 18
             uitars_timeout_s = 5.0
+            uitars_min_image_tokens = 1024
+            uitars_max_image_tokens = 1536
 
         class FakeHand:
             def __init__(self, *a, **k):

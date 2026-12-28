@@ -100,11 +100,15 @@ def register_uitars_tools(registry, cfg) -> None:
     hand = UITarsHand(
         url,
         model=str(getattr(cfg, "uitars_model", "ui-tars-2b") or "ui-tars-2b"),
-        width=int(getattr(cfg, "uitars_width", 960) or 960),
-        height=int(getattr(cfg, "uitars_height", 540) or 540),
-        roi_px=int(getattr(cfg, "uitars_roi_px", 400) or 400),
+        width=int(getattr(cfg, "uitars_width", 1344) or 1344),
+        height=int(getattr(cfg, "uitars_height", 756) or 756),
+        roi_px=int(getattr(cfg, "uitars_roi_px", 952) or 952),
         max_tokens=int(getattr(cfg, "uitars_max_tokens", 18) or 18),
         timeout=float(getattr(cfg, "uitars_timeout_s", 20.0) or 20.0),
+        # v12.4.1: mirror the llama-server flags --image-min/max-tokens;
+        # the no-resize window is derived from these (see platform/uitars)
+        min_image_tokens=int(getattr(cfg, "uitars_min_image_tokens", 1024) or 1024),
+        max_image_tokens=int(getattr(cfg, "uitars_max_image_tokens", 1536) or 1536),
     )
     registry.register(
         "uitars_click",

@@ -148,14 +148,23 @@ class Config:
     # Empty url = the island stays completely unregistered.
     # The four RTX 2050 real-time techniques (T1-T4) live in
     # platform/uitars.py; the defaults below are the technique constants:
-    # 960x540 frames (T2), ROI 400px (T3), 18 max tokens (T1).
+    # 1344x756 frames (T2), ROI 952px (T3), 18 max tokens (T1).
+    # v12.4.1 (llama.cpp #16842): Qwen-VL grounding needs >= 1024 image
+    # tokens, and the llama-server must NOT resize what we send (the
+    # parser assumes the model answers in the image we sent). Start the
+    # server with --image-min-tokens 1024 --image-max-tokens 1536 and
+    # mirror those two numbers in uitars_min/max_image_tokens below: the
+    # no-resize pixel window is derived from them (tokens * 784 px) and
+    # _fit() keeps every frame inside it.
     uitars_url: str = "http://127.0.0.1:8080/v1"
     uitars_model: str = "ui-tars-2b"          # llama-server --alias / model id
-    uitars_width: int = 960                   # T2: frame width sent to the VLA
-    uitars_height: int = 540                  # T2: frame height sent to the VLA
-    uitars_roi_px: int = 400                  # T3: cursor-centered crop box
+    uitars_width: int = 1344                  # T2: frame pixel budget width (28|48)
+    uitars_height: int = 756                  # T2: frame pixel budget height (28|27)
+    uitars_roi_px: int = 952                  # T3: cursor crop box (28|34 = 1156 tokens)
     uitars_max_tokens: int = 18               # T1: click(...) fits in ~10
     uitars_timeout_s: float = 20.0            # one grounding call budget
+    uitars_min_image_tokens: int = 1024       # mirror --image-min-tokens
+    uitars_max_image_tokens: int = 1536       # mirror --image-max-tokens
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

@@ -22,22 +22,34 @@ T1 System-1 prompting. The grounding template below (localdive
    uitars_max_tokens). Generating just click(...) is ~8-10 tokens,
    ~150 ms on an RTX 2050.
 
-T2 Downscale + visual-token limit. Frames are resized to
-   uitars_width x uitars_height (default 960x540, LANCZOS) before the
-   request; UI-TARS answers in pixels of the image after ITS OWN
-   smart_resize preprocessing, and parse_uitars (localdive donor,
-   verbatim) divides by the smart_resize dims and maps the shares back
-   through the Shot contract -- so the 2x rescale to desktop pixels is
-   arithmetic inside place(), never a second model call. (Server side,
-   start llama-server with --image-max-tokens 512 to cap the mmproj
-   budget too.)
+T2 Downscale + the no-resize window. Frames are resized (LANCZOS,
+   aspect preserved) to land inside BOTH budgets: (a) the pixel
+   budget uitars_width x uitars_height (default 1344x756 = 1016064 px,
+   1296 image tokens) and (b) the llama-server's no-resize pixel
+   window. WHY (v12.4.1, llama.cpp issue #16842): Qwen-VL models need
+   >= 1024 image tokens for grounding accuracy -- llama-server warns
+   about this at startup -- and UI-TARS answers in pixels of the image
+   AFTER ITS OWN smart_resize preprocessing (bytedance
+   README_coordinates.md: abs = model_output / resized_dim * dim), so
+   parse_uitars (localdive donor, verbatim) divides by the smart_resize
+   dims of the image WE SENT. That arithmetic is only exact when the
+   server does NOT resize our image: start llama-server with
+   --image-min-tokens 1024 --image-max-tokens 1536, which pins its
+   window to [802816, 1204224] px (one image token = 28x28 px; see
+   mtmd-model.h set_limit_image_tokens), and _fit() below keeps every
+   frame inside it -- the rescale to desktop pixels stays arithmetic
+   inside place(), never a second model call.
 
 T3 ROI cropping (the Dexter trick). Follow-up commands ("click the
-   button right next to it") crop a uitars_roi_px box (default 400)
-   around the cursor; the crop's Shot.origin carries the crop offset,
-   so place() adds it back for free (localdive grounder.py:77-92
-   close_up donor). A failed ROI look falls back to the full screen
-   (localdive's looks cascade).
+   button right next to it") crop a uitars_roi_px box (default 952 --
+   1156 image tokens, above the 1024-token grounding floor and inside
+   the no-resize window) around the cursor; the crop's Shot.origin
+   carries the crop offset, so place() adds it back for free
+   (localdive grounder.py:77-92 close_up donor). The box SLIDES to
+   stay whole at the screen edges (an edge-clamped smaller crop would
+   fall outside the no-resize window and the server would resize it,
+   breaking the parser math). A failed ROI look falls back to the
+   full screen (localdive's looks cascade).
 
 T4 Hybrid loop. ONE VLA call per click produces the target (x, y)
    (~350 ms with T1+T2); the pointer then GLIDES there on a ~100 ms
@@ -66,6 +78,18 @@ IMAGE_FACTOR = 28
 MIN_PIXELS = 100 * 28 * 28
 MAX_PIXELS = 16384 * 28 * 28
 MAX_RATIO = 200
+
+#: v12.4.1 (llama.cpp #16842): one llama-server image token = 28x28 px
+#: (patch 14 x spatial merge 2 -- mtmd-model.h set_limit_image_tokens:
+#: patch_area = patch_size^2 * n_merge^2). The recommended server flags
+#: --image-min-tokens 1024 --image-max-tokens 1536 therefore pin the
+#: server's no-resize pixel window to [802816, 1204224]: images inside
+#: the window pass through UNTOUCHED (so the model answers in the image
+#: we sent and parse_uitars stays exact); images outside it get resized
+#: by the server and the parser's coordinate math would silently break.
+IMAGE_TOKEN_PX = IMAGE_FACTOR * IMAGE_FACTOR
+DEFAULT_MIN_IMAGE_TOKENS = 1024
+DEFAULT_MAX_IMAGE_TOKENS = 1536
 
 
 class UITarsError(RuntimeError):
@@ -157,20 +181,28 @@ def close_up(shot: Shot, center: tuple[int, int], size_px: int) -> Shot | None:
     """T3 donor: localdive grounder.py:77-92 close_up -- cut a box around a
     desktop point (mouse units); the crop's origin carries the offset (in
     the Shot contract's CAPTURED-pixel units), so place() adds it back for
-    free. None when the box is too small."""
-    half = max(16, int(size_px)) // 2
+    free. None when the box is too small.
+
+    v12.4.1: the box SLIDES to stay whole instead of clamping at the
+    edges. An edge-clamped crop is smaller than size_px, drops below the
+    server's no-resize pixel window, and llama-server would resize it --
+    which silently breaks parse_uitars's coordinate math. A whole box is
+    always exactly size_px x size_px (inside the window by construction,
+    for the default 952); None when the frame cannot hold the whole box
+    (the caller falls back to the full screen)."""
+    size = max(32, int(size_px))
+    w, h = shot.image.width, shot.image.height
+    if w < size or h < size:
+        return None  # the frame cannot hold a whole box
     # desktop -> captured pixels: img = desktop * scale - origin
     cx = center[0] * shot.scale - shot.origin[0]
     cy = center[1] * shot.scale - shot.origin[1]
-    left = max(0, int(cx) - half)
-    top = max(0, int(cy) - half)
-    right = min(shot.image.width, int(cx) + half)
-    bottom = min(shot.image.height, int(cy) + half)
-    if right - left < 32 or bottom - top < 32:
-        return None
+    half = size // 2
+    left = min(max(int(cx) - half, 0), w - size)
+    top = min(max(int(cy) - half, 0), h - size)
     origin = (shot.origin[0] + left, shot.origin[1] + top)
     return Shot(
-        shot.image.crop((left, top, right, bottom)),
+        shot.image.crop((left, top, left + size, top + size)),
         shot.monitor,
         origin,
         shot.scale,
@@ -270,11 +302,13 @@ class UITarsHand:
         self,
         url: str,
         model: str = "ui-tars-2b",
-        width: int = 960,
-        height: int = 540,
-        roi_px: int = 400,
+        width: int = 1344,
+        height: int = 756,
+        roi_px: int = 952,
         max_tokens: int = 18,
         timeout: float = 20.0,
+        min_image_tokens: int = DEFAULT_MIN_IMAGE_TOKENS,
+        max_image_tokens: int = DEFAULT_MAX_IMAGE_TOKENS,
         frame_source=None,
         hands=None,
         http=None,
@@ -286,6 +320,13 @@ class UITarsHand:
         self.roi_px = int(roi_px)
         self.max_tokens = int(max_tokens)
         self.timeout = float(timeout)
+        # the no-resize window: mirrors the llama-server flags
+        # --image-min-tokens / --image-max-tokens (v12.4.1; see the module
+        # docstring). min wins if the values are crossed.
+        mn = max(1, int(min_image_tokens))
+        mx = max(mn, int(max_image_tokens))
+        self.min_window_px = mn * IMAGE_TOKEN_PX
+        self.max_window_px = mx * IMAGE_TOKEN_PX
         self._frame_source = frame_source
         self._hands = hands
         self._http = http or (lambda body: _http_post_json(
@@ -310,22 +351,49 @@ class UITarsHand:
             )
         return scr.capture()
 
+    def _window_px(self, size: tuple[int, int]) -> int:
+        """The 28-grid pixel count the server sees for an image of this
+        size (its calc_size_preserved_ratio rounds to the 28 grid first;
+        only the ROUNDED count decides whether it resizes)."""
+        h, w = smart_resize(size[1], size[0])
+        return w * h
+
     def _fit(self, shot: Shot) -> Shot:
-        """T2: resize to uitars_width x uitars_height (LANCZOS). The scale
-        shrinks with the image (desktop units spanned stay the same), so
-        place()'s rescale math stays exact: desktop = origin + share *
-        image_size / scale."""
-        w, h = self.width, self.height
-        if shot.image.size == (w, h):
+        """T2: land the frame inside the server's no-resize pixel window
+        (see the module docstring: outside it, llama-server resizes the
+        image and parse_uitars's coordinate math silently breaks), at
+        about uitars_width x uitars_height pixels, aspect PRESERVED --
+        place() maps both axes through the one scale, so a stretched fit
+        would displace every click on a non-16:9 display.
+
+        A frame already inside the window is sent AS IS (no quality
+        loss, e.g. a 1366x768 capture). A 16:9 1920x1080 frame lands
+        exactly on 1344x756 (1296 image tokens, above the 1024-token
+        grounding floor of llama.cpp #16842)."""
+        image = shot.image
+        w, h = image.size
+        if w <= 0 or h <= 0:
             return shot
-        logical_w = shot.image.width / shot.scale if shot.scale else 0.0
-        scale = (w / logical_w) if logical_w > 0 else shot.scale
-        image = _resize_lanczos(shot.image, w, h)
+        if self.min_window_px <= self._window_px((w, h)) <= self.max_window_px:
+            return shot  # already inside the no-resize window
+        target_px = float(self.width) * float(self.height)
+        scale = math.sqrt(target_px / (w * h))
+        new_w = new_h = 0
+        for _ in range(6):  # nudge until the ROUNDED result is in-window
+            new_w = max(1, int(round(w * scale)))
+            new_h = max(1, int(round(h * scale)))
+            if self._window_px((new_w, new_h)) >= self.min_window_px:
+                break
+            scale *= 1.06  # too small after rounding: grow a little
+        if (new_w, new_h) == (w, h):
+            return shot
+        logical_w = w / shot.scale if shot.scale else 0.0
+        new_scale = (new_w / logical_w) if logical_w > 0 else shot.scale
         return Shot(
-            image=image,
+            image=_resize_lanczos(image, new_w, new_h),
             monitor=shot.monitor,
             origin=shot.origin,
-            scale=scale,
+            scale=new_scale,
             display_scale=shot.display_scale,
         )
 
@@ -378,7 +446,12 @@ class UITarsHand:
         looks: list[Shot] = []
         if roi_center is not None:
             crop = close_up(shot, roi_center, self.roi_px)
-            if crop is not None:
+            # v12.4.1: a crop outside the no-resize window would be
+            # resized by the server (broken parser math) -- skip it
+            if crop is not None and (
+                    self.min_window_px
+                    <= self._window_px(crop.image.size)
+                    <= self.max_window_px):
                 looks.append(crop)
         looks.append(self._fit(shot))
         note = ""
