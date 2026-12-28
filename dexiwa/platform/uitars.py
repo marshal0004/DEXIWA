@@ -45,7 +45,10 @@ T2 Downscale + the no-resize window. Frames are resized (LANCZOS,
    below keeps every frame inside it -- the rescale to desktop pixels
    stays arithmetic inside place(), never a second model call. A
    server that shrinks frames anyway is DETECTED (its reply carries
-   timings.prompt_n) and reported once with the fix.
+   timings.prompt_n) and reported once with the fix (v12.4.3: with
+   cache_prompt=false and a repeated-frame guard -- a llama-server KV
+   cache hit on a repeated image ALSO reads ~7 prompt tokens and is
+   not clipping; live 2026-12-28: cached canvas 7, fresh frame 1384).
 
 T3 ROI cropping (the Dexter trick). Follow-up commands ("click the
    button right next to it") crop a uitars_roi_px box (default 952 --
@@ -356,6 +359,9 @@ class UITarsHand:
         self.min_window_px = self.min_image_tokens * IMAGE_TOKEN_PX
         self.max_window_px = self.max_image_tokens * IMAGE_TOKEN_PX
         self._clip_warning_shown = False
+        # v12.4.3: the last sent image payload -- a REPEATED frame is a
+        # llama-server prompt-cache hit (prompt_n ~ 7), not a resize
+        self._last_image_b64: str | None = None
         self._frame_source = frame_source
         self._hands = hands
         self._http = http or (lambda body: _http_post_json(
@@ -433,14 +439,22 @@ class UITarsHand:
         (what a llama-server inside our no-resize window will encode)."""
         return self._window_px(shot.image.size) // IMAGE_TOKEN_PX
 
-    def _warn_if_server_shrank_the_frame(self, data: dict, shot: Shot) -> None:
-        """v12.4.2: llama-server reports timings.prompt_n on every reply.
-        Below the frame's own image tokens, the server is RESIZING frames
-        down (its --image-max-tokens sits under our window) -- llama.cpp
-        #16842 token starvation and blurry grounding. Said ONCE per hand,
-        with the fix."""
+    def _warn_if_server_shrank_the_frame(self, data: dict, shot: Shot,
+                                         image_b64: str) -> None:
+        """v12.4.2/#16842 detector, v12.4.3 cache-proofed: llama-server
+        reports timings.prompt_n per reply. Below the frame's own image
+        tokens the server is RESIZING frames down (its --image-max-tokens
+        sits under our window) -- llama.cpp #16842 token starvation and
+        blurry grounding. Said ONCE per hand, with the fix. A REPEATED
+        image is skipped: a prompt-cache hit also reports a tiny prompt_n
+        (live 2026-12-28: 7 for the cached canvas, 1384 for a fresh frame)
+        and is NOT clipping."""
         if self._clip_warning_shown:
             return
+        repeated = image_b64 == self._last_image_b64
+        self._last_image_b64 = image_b64
+        if repeated:
+            return  # the same frame again: served from KV, not resized
         prompt_n = (data.get("timings") or {}).get("prompt_n")
         if not isinstance(prompt_n, (int, float)) or isinstance(prompt_n, bool):
             return
@@ -459,6 +473,7 @@ class UITarsHand:
 
     def _request(self, shot: Shot, target: str) -> tuple[str, dict]:
         """One model round-trip -> (raw action text, server reply)."""
+        image_b64 = _jpeg_b64(shot.image)
         body = {
             "model": self.model,
             "messages": [
@@ -468,8 +483,7 @@ class UITarsHand:
                         {  # image first (localdive vision_message image_first)
                             "type": "image_url",
                             "image_url": {
-                                "url": "data:image/jpeg;base64,"
-                                       + _jpeg_b64(shot.image)
+                                "url": "data:image/jpeg;base64," + image_b64
                             },
                         },
                         {"type": "text", "text": build_uitars_prompt(target)},
@@ -480,6 +494,12 @@ class UITarsHand:
             "temperature": 0,
             "stream": False,
             "stop": ["')"],                # T1: stop right after the action
+            # v12.4.3: llama-server's prompt cache serves a REPEATED image
+            # from KV and reports timings.prompt_n ~ 7 -- indistinguishable
+            # from #16842 clipping by the number alone. Ask for full
+            # processing every time: a live screen rarely repeats a frame,
+            # so the KV saving is ~zero and the clip detector stays truthful
+            "cache_prompt": False,
         }
         data = self._http(body)
         try:
@@ -492,7 +512,7 @@ class UITarsHand:
             raise UITarsError("llama-server reply had no message content") from None
         if not text.strip():
             raise UITarsError("llama-server replied with an empty action")
-        self._warn_if_server_shrank_the_frame(data, shot)
+        self._warn_if_server_shrank_the_frame(data, shot, image_b64)
         return text, data
 
     def _ask(self, shot: Shot, target: str) -> Point:

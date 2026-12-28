@@ -82,9 +82,16 @@ if [ -n "${WAYLAND_DISPLAY:-}" ] \
     GNOME_WAYLAND=1
 fi
 if [ "$GNOME_WAYLAND" = "1" ]; then
-    if python3 -c "import gi" 2>/dev/null; then
-        echo "[ok] GNOME Wayland: python3-gi present — the eyes run on the"
-        echo "     xdg-desktop-portal ScreenCast stream (PortalScreen, F1);"
+    # v12.4.3: ask DEXIWA'S OWN DETECTOR, not `import gi` in whatever
+    # python3 is first on PATH. The portal helper runs under
+    # /usr/bin/python3 (system python); a venv python3 without
+    # python3-gi made the old check FAIL on a box where the portal eyes
+    # were proven live (the 2026-12-28 run: this line failed while
+    # section 3 captured a real PortalScreen frame two screens later).
+    # portal_supported() probes the same interpreter the helper uses.
+    if python3 -c "from dexiwa.platform.portal_input import portal_supported; raise SystemExit(0 if portal_supported() else 1)" 2>/dev/null; then
+        echo "[ok] GNOME Wayland: the portal eyes are supported (the helper's"
+        echo "     /usr/bin/python3 has python3-gi — PortalScreen, F1);"
         echo "     grim is NOT needed here and its absence is not a failure"
         PORTAL_TOKEN="$HOME/.local/share/dexiwa/portal_restore_token"
         if [ -f "$PORTAL_TOKEN" ]; then
@@ -93,7 +100,9 @@ if [ "$GNOME_WAYLAND" = "1" ]; then
             echo "[..] first capture shows the one-time GNOME sharing dialog"
         fi
     else
-        echo "[!!] GNOME Wayland without python3-gi — the portal eyes cannot run"
+        echo "[!!] GNOME Wayland: the portal eyes cannot run (python3-gi is"
+        echo "     missing for the SYSTEM python — the helper runs under"
+        echo "     /usr/bin/python3; a venv python is not enough)"
         echo "     fix: sudo pacman -S python3-gi"
         fail
     fi
@@ -233,6 +242,12 @@ echo "== 5b. REAL agent payload vs REAL model context (v12.2, F4) =="
 # check sends the REAL brain payload (system + every tool schema) with the
 # configured num_ctx, exactly as agent.py does. F4: an EMPTY reply is now
 # a failure, never a green line.
+# v12.4.3 (live 2026-12-28): num_predict=8 TRUNCATED the model's tool
+# call -- qwen3.5:2b saw the 29 schemas, chose to ACT, and Ollama dropped
+# the partial call, leaving content="" -> a false "the model said
+# NOTHING". A completed tool call is a substantive reply: the point of
+# this check is payload-vs-context (HTTP 400), and 200 + a tool call
+# means the payload FITS. num_predict is now 64 so a small call completes.
 ctx_probe=$(python3 - <<'PY' 2>/dev/null || echo "probe crashed"
 import json, os, urllib.request, urllib.error
 from dexiwa.config import get_config
@@ -257,7 +272,7 @@ body = {
         {"role": "user", "content": "Reply with exactly one word: meow"},
     ],
     "tools": registry.schemas(),
-    "options": {"num_predict": 8, "num_ctx": cfg.num_ctx},
+    "options": {"num_predict": 64, "num_ctx": cfg.num_ctx},
 }
 base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
 if not base.startswith("http"):
@@ -268,14 +283,20 @@ req = urllib.request.Request(base + "/api/chat",
                              method="POST")
 try:
     with urllib.request.urlopen(req, timeout=300) as r:
-        reply = str(json.loads(r.read().decode())
-                    .get("message", {}).get("content", "")).strip()
-        if not reply:
-            print(f"empty: HTTP 200 but the model said NOTHING "
-                  f"(num_ctx={cfg.num_ctx}, tools={len(registry.tools)})")
-        else:
+        msg = json.loads(r.read().decode()).get("message", {}) or {}
+        reply = str(msg.get("content", "")).strip()
+        calls = msg.get("tool_calls") or []
+        if reply:
             print(f"ok num_ctx={cfg.num_ctx} tools={len(registry.tools)} "
                   f"replied: {reply[:40]}")
+        elif calls:
+            name = ((calls[0] or {}).get("function", {}) or {}).get("name", "?")
+            print(f"ok num_ctx={cfg.num_ctx} tools={len(registry.tools)} "
+                  f"answered with a tool call ({name}) — the payload fits; "
+                  f"the model chose to act, not chat")
+        else:
+            print(f"empty: HTTP 200 but the model said NOTHING "
+                  f"(num_ctx={cfg.num_ctx}, tools={len(registry.tools)})")
 except urllib.error.HTTPError as e:
     detail = e.read().decode(errors="replace")[:160]
     print(f"HTTP {e.code}: {detail}")
@@ -360,7 +381,15 @@ echo "== 6d. UI-TARS-2B VLA island: the llama-server hand (v12.4) =="
 # frames (llama.cpp #16842: Qwen-VL grounding needs >= 1024 image tokens).
 UITARS_URL=$(python3 -c "from dexiwa.config import get_config; print(get_config().uitars_url)" 2>/dev/null || echo "")
 if [ -n "$UITARS_URL" ]; then
-    uitars_probe=$(python3 harness/live_uitars_probe.py selftest 2>/dev/null || echo "probe crashed")
+    # v12.4.3: the probe's verdicts INTENTIONALLY exit 1 (clipped,
+    # wrong_convention, off_target, no_position) -- the old `|| echo "probe
+    # crashed"` appended that line to every real verdict. "crashed" now
+    # means exactly: nothing on stdout (a traceback went to stderr).
+    uitars_probe=$(python3 harness/live_uitars_probe.py selftest 2>/dev/null)
+    probe_rc=$?
+    if [ -z "$uitars_probe" ]; then
+        uitars_probe="probe crashed (rc=$probe_rc, nothing on stdout — run: python3 harness/live_uitars_probe.py)"
+    fi
     case "$uitars_probe" in
         ok*)  echo "[ok] UI-TARS island: $uitars_probe" ;;
         unreachable*) echo "[warn] llama-server not answering at $UITARS_URL —"

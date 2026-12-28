@@ -664,6 +664,10 @@ class TestUITarsHand:
         assert body["max_tokens"] == 18
         assert body["stop"] == ["')"]
         assert body["temperature"] == 0
+        # v12.4.3: full processing every call -- a KV cache hit on a
+        # repeated frame reports prompt_n ~ 7 and would trip the clip
+        # detector (live 2026-12-28: cached canvas 7, fresh frame 1384)
+        assert body["cache_prompt"] is False
         content = body["messages"][0]["content"]
         assert content[0]["type"] == "image_url"  # image first
         assert content[1]["text"] == build_uitars_prompt("the center of the screen")
@@ -812,6 +816,52 @@ class TestClipWarning:
         hand = self._hand(http)
         assert hand.locate("the center").found
         assert "[uitars]" not in capsys.readouterr().out
+
+    def test_a_repeated_frame_is_a_cache_hit_not_a_clip(self, capsys):
+        # v12.4.3 live finding: llama-server's prompt cache serves a
+        # REPEATED image from KV and reports prompt_n ~ 7 -- the v12.4.2
+        # detector read that as #16842 clipping. A repeated frame must
+        # stay silent; only a NEW frame with shrunken tokens warns.
+        frame = _frame()  # the SAME frame for both looks
+
+        def http(body):
+            return {"choices": [{"message": {
+                        "content": "Action: click(start_box='(500,500)')"}}],
+                    "timings": {"prompt_n": 1376}}  # fresh: full encode
+
+        hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
+        assert hand.locate("the center").found
+        assert "[uitars]" not in capsys.readouterr().out
+
+        def http_cached(body):
+            return {"choices": [{"message": {
+                        "content": "Action: click(start_box='(500,500)')"}}],
+                    "timings": {"prompt_n": 7}}  # KV hit on the same image
+
+        hand._http = http_cached
+        assert hand.locate("the center again").found
+        assert "[uitars]" not in capsys.readouterr().out  # cache, not clip
+
+    def test_a_new_frame_with_shrunken_tokens_still_warns(self, capsys):
+        # the guard must not swallow the REAL signal: a DIFFERENT frame
+        # encoded into far fewer tokens than it carries = true resizing
+        answers = iter([1376, 592])
+        # genuinely different pixels (same-size frames would be identical
+        # _frame output, and the guard would rightly call a repeat a cache)
+        frames = iter([_frame(1920, 1080), _frame(1366, 768)])
+
+        def http(body):
+            return {"choices": [{"message": {
+                        "content": "Action: click(start_box='(500,500)')"}}],
+                    "timings": {"prompt_n": next(answers)}}
+
+        hand = UITarsHand("http://x", frame_source=lambda: next(frames),
+                          http=http)
+        assert hand.locate("the center").found  # full encode, silent
+        assert "[uitars]" not in capsys.readouterr().out
+        assert hand.locate("the corner").found  # new frame, 592 tokens
+        out = capsys.readouterr().out
+        assert "[uitars]" in out and "--image-min-tokens 1024" in out
 
 
 

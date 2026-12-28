@@ -292,8 +292,22 @@ def run_check(cfg) -> int:
     backend = detect_backend()
     print(f"[info] session backend: {backend}")
     if backend == "wayland":
-        print("[info] Wayland: the eyes need grim, the hands need ydotool:")
-        print("       sudo pacman -S grim ydotool && systemctl --user enable --now ydotoold")
+        # v12.4.3: the grim/ydotool advice is for compositors WITHOUT the
+        # GNOME portal. On GNOME Wayland the portal IS the eyes+hands --
+        # the 2026-12-28 --check told the user to install grim while the
+        # very next lines proved the portal capture live.
+        try:
+            from .platform.portal_input import portal_supported
+
+            portal_ok = portal_supported()
+        except Exception:
+            portal_ok = False
+        if portal_ok:
+            print("[info] Wayland: eyes+hands run through the GNOME portal "
+                  "(ScreenCast + RemoteDesktop); grim/ydotool NOT needed")
+        else:
+            print("[info] Wayland: the eyes need grim, the hands need ydotool:")
+            print("       sudo pacman -S grim ydotool && systemctl --user enable --now ydotoold")
     # ---- v11: the element hands (AT-SPI) + the echo/STT hygiene ----
     try:
         from .platform import atspi as _atspi

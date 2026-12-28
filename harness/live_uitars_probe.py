@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import contextlib  # noqa: E402
 import math  # noqa: E402
+import time  # noqa: E402
 
 from PIL import Image, ImageDraw  # noqa: E402
 
@@ -56,13 +57,25 @@ TOLERANCE_PX = 60  # a 2B pointing at a ~100-px target lands within this
 TARGETS = (("the red circle", (400, 650)), ("the blue square", (1000, 220)))
 
 
-def _synthetic_frame() -> Image.Image:
+def _synthetic_frame(nonce: int = 0) -> Image.Image:
+    """The two-target canvas, plus a per-request NONCE: 3 varying pixels
+    in the bottom-left corner (far from both targets). v12.4.3 live
+    finding: llama-server's prompt cache served the byte-identical
+    v12.4.2 canvas from KV and reported prompt_n=7 (vs 1384 for a fresh
+    frame), which the clip detector misread as resizing. A unique image
+    per request makes a cache hit impossible, so timings.prompt_n is
+    always the true encoding cost."""
     image = Image.new("RGB", (CANVAS_W, CANVAS_H), (36, 40, 46))
     draw = ImageDraw.Draw(image)
     for x in range(0, CANVAS_W, 96):  # faint texture (never a flat field)
         draw.line((x, 0, x, CANVAS_H), fill=(46, 50, 57), width=3)
     draw.ellipse((400 - 50, 650 - 50, 400 + 50, 650 + 50), fill=(225, 62, 62))
     draw.rectangle((1000 - 45, 220 - 45, 1000 + 45, 220 + 45), fill=(64, 96, 235))
+    px = 6 + (nonce % 48)
+    draw.point((px, CANVAS_H - 8), fill=(255, 255, 255))
+    draw.point((px + 1, CANVAS_H - 8),
+               fill=(255, 0, 0) if nonce % 2 else (0, 255, 0))
+    draw.point((px, CANVAS_H - 7), fill=((nonce * 37) % 256, 0, 0))
     return image
 
 
@@ -120,8 +133,15 @@ def selftest(cfg) -> int:
     if not uitars_available(str(cfg.uitars_url)):
         print(f"unreachable: llama-server not answering at {cfg.uitars_url}")
         return 1
-    canvas = _synthetic_frame()
-    frame = lambda: Shot(canvas, 1, (0, 0), 1.0)  # noqa: E731
+    # v12.4.3: a UNIQUE canvas per request (nonce pixels) -- the prompt
+    # cache cannot answer from KV, so the clip measurement is always cold
+    nonce = int(time.time_ns() % 900_000)
+
+    def frame() -> Shot:
+        nonlocal nonce
+        nonce += 1
+        return Shot(_synthetic_frame(nonce), 1, (0, 0), 1.0)
+
     hand, seen = _make_hand(cfg, frame_source=frame)
     expected = hand.expected_image_tokens(frame())
 
