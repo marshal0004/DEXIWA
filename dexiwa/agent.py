@@ -32,11 +32,16 @@ from __future__ import annotations
 
 import json
 
-from .ollama_client import OllamaClient, OllamaError
+from .ollama_client import (
+    OllamaClient,
+    OllamaError,
+    extract_tool_calls,
+)
 from .perception.vision import VisionLoop
 from .prompts import (
     THINK_RE,
     final_answer,
+    raw_tools_manifest,
     system_prompt,
 )
 from .tools.registry import Registry, ToolContext
@@ -114,6 +119,17 @@ def _is_non_speech(text: str) -> bool:
 #: the model; shorten the prompt, adjust the...").
 _CTX_OVERFLOW_RX = _re.compile(
     r"prompt is longer|context length|context window", _re.IGNORECASE
+)
+
+#: v13: Ollama's SERVER-side tool-call parse failures (live 2026-12-28:
+#: HTTP 500 `XML syntax error on line 3: element <function> closed by
+#: </parameter>` — qwen3.5:2b mis-nested its own XML call, the Go parser
+#: refused the whole reply, the turn died mid-tool-loop). The raw-mode
+#: retry below re-asks WITHOUT the API `tools` param (the server then
+#: never tool-parses) and extracts the call from the raw text with the
+#: tolerant client-side parser.
+_TOOLPARSE_RX = _re.compile(
+    r"XML syntax error|element <function", _re.IGNORECASE
 )
 
 #: cheap token estimate. qwen BPE runs ~4 chars/token on PROSE but
@@ -325,12 +341,27 @@ class Agent:
         try:
             return self._stream_brain(options)
         except OllamaError as e:
-            if not _CTX_OVERFLOW_RX.search(str(e)):
-                raise
-            if not self._shrink_for_retry():
-                raise  # nothing shrinkable (fresh session): re-raise -> apology
-            get_convo().think("ctx overflow: shrunk history, retrying once")
-            return self._stream_brain(options)
+            if _CTX_OVERFLOW_RX.search(str(e)):
+                if not self._shrink_for_retry():
+                    raise  # nothing shrinkable: re-raise -> apology
+                get_convo().think("ctx overflow: shrunk history, retrying once")
+                return self._stream_brain(options)
+            if _TOOLPARSE_RX.search(str(e)) and self.registry.tool_names():
+                # v13 raw-mode retry: no `tools` on the wire, manifest in
+                # the prompt, tolerant client-side extraction. One retry —
+                # a second parse failure re-raises into the apology path.
+                get_convo().think(
+                    "local brain broke its own tool call; retrying in raw mode")
+                reply = self._stream_brain_raw(options)
+                calls = extract_tool_calls(
+                    reply.get("content") or "",
+                    set(self.registry.tool_names()),
+                )
+                if calls:
+                    reply["tool_calls"] = calls
+                    reply["content"] = ""
+                return reply
+            raise
 
     def _brain_options(self) -> dict:
         """Options for EVERY brain call (localdive ollama.py:191-204
@@ -441,6 +472,37 @@ class Agent:
             think=False,
             keep_alive=getattr(self.cfg, "brain_keep_alive", "5m"),
             on_text=self._on_brain_token,
+            options=options or None,
+        )
+
+    def _stream_brain_raw(self, options: dict):
+        """v13: the raw-mode retry wire call — NO `tools` param (the server
+        never tool-parses the reply, so its XML parser cannot 500 the turn);
+        the tool manifest rides IN the system prompt and the reply text is
+        parsed client-side (extract_tool_calls) in _chat. on_text is None:
+        the reply may BE the tool call, and tool-call text must never be
+        spoken as an answer sentence."""
+        manifest = raw_tools_manifest(self.registry.schemas())
+        sysp = system_prompt(
+            self.registry.tool_names(),
+            no_think=bool(getattr(self.cfg, "no_think_tag", True)),
+        )
+        if manifest:
+            sysp = sysp + "\n\n" + manifest
+        msgs = (
+            [{"role": "system", "content": sysp}]
+            + self.history[-self.cfg.max_history_turns :]
+        )
+        self._stream_buf = ""
+        self._stream_spoke = False
+        self._stream_first_sentence = ""
+        return self.client.stream_chat(
+            self.cfg.brain_model,
+            msgs,
+            tools=None,
+            think=False,
+            keep_alive=getattr(self.cfg, "brain_keep_alive", "5m"),
+            on_text=None,
             options=options or None,
         )
 

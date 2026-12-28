@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
@@ -35,6 +36,64 @@ def _ollama_url_from_env(env: dict) -> str:
         # OLLAMA_HOST without a scheme, e.g. "127.0.0.1:11434"
         return "http://" + host.rstrip("/")
     return "http://127.0.0.1:11434"
+
+
+# ---- v13: the keys.env loader (the "where do my API keys live" answer) ----
+#: First file found wins per variable; a var already in the environment is
+#: NEVER overwritten (exported env beats the file). Lines: KEY=VALUE,
+#: optional double/single quotes, # comments, blank lines. The file is
+#: meant to stay OUT of git (gitignored: keys.env) — see keys.env.example.
+KEYS_ENV_FILENAME = "keys.env"
+
+_KEY_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+def load_keys_env(env: dict | None = None) -> list[str]:
+    """Load API keys from keys.env into os.environ (and the given env dict
+    when provided). Search order: $DEXIWA_KEYS_ENV (explicit path),
+    ./keys.env next to where you run dexiwa, ~/.config/dexiwa/keys.env.
+    Returns the list of files actually read (empty when none exist).
+    Never raises; malformed lines are skipped, never a crash."""
+    target = env if env is not None else os.environ
+    paths: list[Path] = []
+    explicit = str(target.get("DEXIWA_KEYS_ENV") or "").strip()
+    if explicit:
+        paths.append(Path(explicit))
+    try:
+        paths.append(Path.cwd() / KEYS_ENV_FILENAME)
+    except Exception:  # pragma: no cover — unwritable cwd
+        pass
+    home = target.get("HOME") or str(Path.home())
+    paths.append(Path(home) / ".config" / "dexiwa" / KEYS_ENV_FILENAME)
+
+    loaded: list[str] = []
+    for path in paths:
+        try:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        loaded.append(str(path))
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = _KEY_LINE_RE.match(line)
+            if not m:
+                continue
+            var, value = m.group(1), m.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if not value:
+                continue
+            # exported env vars always win over the file
+            if not str(target.get(var) or "").strip():
+                target[var] = value
+                if env is None:
+                    os.environ[var] = value
+        break  # first FOUND file wins; later files are not merged
+    return loaded
 
 
 @dataclass

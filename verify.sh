@@ -23,9 +23,19 @@ cd "$(dirname "$0")"
 FAILS=0
 fail() { FAILS=$((FAILS + 1)); }
 
-echo "== 0. cloud brain keys (v10 failover chain) =="
+echo "== 0. cloud brain keys (v10 failover chain; v13 keys.env) =="
+# v13: keys.env is loaded exactly like main.py loads it (exported env wins,
+# first found file wins: $DEXIWA_KEYS_ENV, ./keys.env, ~/.config/dexiwa/keys.env)
+for _keyfile in "${DEXIWA_KEYS_ENV:-}" "./keys.env" "$HOME/.config/dexiwa/keys.env"; do
+  if [ -n "$_keyfile" ] && [ -f "$_keyfile" ]; then
+    set -a; . "$_keyfile"; set +a
+    echo "[ok] keys loaded from $_keyfile (gitignored)"
+    break
+  fi
+done
 CLOUD=""
 for spec in "GROQ_API_KEY:groq" "GOOGLE_API_KEY:google" "GEMINI_API_KEY:google" \
+            "CLOUDFLARE_API_TOKEN:cloudflare" "CLOUDFLARE_ACCOUNT_ID:cloudflare-account" \
             "OPENROUTER_API_KEY:openrouter" "GLM_API_KEY:glm" "ZHIPU_API_KEY:glm" \
             "MINIMAX_API_KEY:minimax"; do
   var="${spec%%:*}"; name="${spec##*:}"

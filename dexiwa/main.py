@@ -20,7 +20,7 @@ import sys
 from .agent import Agent
 from .brain_router import BrainRouter, providers_from_env
 from .cat import has_display
-from .config import get_config
+from .config import get_config, load_keys_env
 from .convo import get_convo, init_convo
 from .memory import Memory
 from .ollama_client import OllamaClient, OllamaError
@@ -47,17 +47,23 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     local = OllamaClient(cfg.ollama_url,
                           timeout=float(getattr(cfg, "brain_timeout_s", 90.0)))
     # v10: the cloud brain — free API providers with automatic failover
-    # (Groq / Google AI Studio / OpenRouter / GLM / MiniMax / any
-    # OpenAI-compatible endpoint), local Ollama as the LAST resort. No
-    # API key in the env -> the chain is empty and the plain v9 local
-    # client is used, byte-for-byte the old behavior.
+    # (Groq / Google AI Studio / Cloudflare Workers AI / OpenRouter / GLM /
+    # MiniMax / any OpenAI-compatible endpoint), local Ollama as the LAST
+    # resort. No API key in the env or keys.env -> the chain is empty and
+    # the plain v9 local client is used, byte-for-byte the old behavior.
     cloud, use_local = providers_from_env(
         dict(os.environ),
         order=str(getattr(cfg, "brain_providers", "") or ""))
     if cloud:
+        # v13: the free-tier guard's daily counters persist here so a
+        # restart never resets the day ("dont cross limit at any how").
+        import pathlib
+
+        state_path = str(pathlib.Path(cfg.data_dir) / "brain_budget.json")
         client = BrainRouter(
             cloud, local=local if use_local else None,
-            timeout=float(getattr(cfg, "brain_timeout_s", 90.0)))
+            timeout=float(getattr(cfg, "brain_timeout_s", 90.0)),
+            state_path=state_path)
         print(f"[brain] cloud mode: {client.describe()}"
               + ("" if use_local else " (local ollama EXCLUDED)"))
         if not use_local:
@@ -226,10 +232,17 @@ def run_check(cfg) -> int:
         order=str(getattr(cfg, "brain_providers", "") or ""))
     cloud_ok = False
     if cloud:
-        router = BrainRouter(cloud, local=None,
-                              timeout=min(30.0, float(getattr(cfg, "brain_timeout_s", 90.0))))
+        import pathlib
+
+        router = BrainRouter(
+            cloud, local=None,
+            timeout=min(30.0, float(getattr(cfg, "brain_timeout_s", 90.0))),
+            state_path=str(pathlib.Path(cfg.data_dir) / "brain_budget.json"))
         print(f"[ok] cloud brain: {router.describe()}")
         print(f"     vision line: {router.vision_line()}")
+        caps = [f"{p.name}: " + ("rpm/rpd guarded" if p.budget else "uncapped")
+                for p in cloud]
+        print(f"     free-tier guard: {'; '.join(caps)}")
         try:
             msg = router.chat(
                 "check", [{"role": "user", "content": "Reply with exactly one word: ok"}],
@@ -240,7 +253,7 @@ def run_check(cfg) -> int:
             print(f"[!!] every cloud provider failed: {str(e)[:160]}")
             ok = False
     else:
-        print("[info] cloud brain OFF (no API key in env) — local ollama only")
+        print("[info] cloud brain OFF (no API key in env or keys.env) — local ollama only")
     if client.is_alive():
         print(f"[ok] Ollama at {cfg.ollama_url}")
         try:
@@ -403,6 +416,9 @@ def run_terminal(agent) -> int:
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # v13: keys.env -> os.environ BEFORE anything reads the env (config,
+    # build_agent, --check). Exported vars always win over the file.
+    loaded_keys = load_keys_env()
     cfg = get_config()
     if "--check" in argv:
         return run_check(cfg)
@@ -411,6 +427,9 @@ def main(argv=None) -> int:
     # to conversation.txt in the current directory AND (for the previously
     # invisible events) the terminal.
     convo = init_convo(cfg)
+    if loaded_keys:
+        for key_file in loaded_keys:
+            convo.sys(f"brain keys loaded from {key_file} (gitignored; env vars still win)")
     _cloud, _ = providers_from_env(
         dict(os.environ),
         order=str(getattr(cfg, "brain_providers", "") or ""))

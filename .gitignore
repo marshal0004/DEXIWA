@@ -10,3 +10,7 @@ dist/
 *.wav
 *.db
 conversation.txt
+
+# v13: the cloud brain key file (NEVER commit real keys; see keys.env.example)
+keys.env
+*.keys.env

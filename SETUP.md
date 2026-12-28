@@ -19,36 +19,55 @@ pip install sherpa-onnx sounddevice numpy python-xlib pynput mss pillow \
 
 ### 3a. Cloud brain with failover — 0 GB disk, recommended on this box
 
-Get one or more FREE API keys and export them in the shell/venv you run
-dexiwa from:
-
-| Provider | Key env | Default model | Free tier |
-| --- | --- | --- | --- |
-| Groq | `GROQ_API_KEY` (console.groq.com) | llama-3.3-70b-versatile | generous RPM |
-| Google AI Studio | `GOOGLE_API_KEY` (aistudio.google.com → Get API key) | gemini-2.0-flash (SEES images — the eyes) | ~15 RPM / 1500 req/day |
-| OpenRouter | `OPENROUTER_API_KEY` (openrouter.ai) | deepseek/deepseek-chat-v3-0324:free | free models, weekly churn |
-| GLM | `GLM_API_KEY` (open.bigmodel.cn) | glm-4-flash | free flash tier |
-| MiniMax | `MINIMAX_API_KEY` (platform.minimaxi.chat) | MiniMax-M2 | trial credits |
-| any OpenAI-compatible | `DEXIWA_CLOUD_URL`+`_KEY`+`_MODEL` | yours | yours |
+Get one or more FREE API keys and put them in **`keys.env`** (the file is
+gitignored — your keys never enter the repo/git history). Two supported
+locations, first found wins: `./keys.env` next to where you run dexiwa, or
+`~/.config/dexiwa/keys.env`. You can also plain `export` them — an exported
+env var always beats the file.
 
 ```bash
-export GROQ_API_KEY="gsk_..."
-export GOOGLE_API_KEY="AIza..."
+cp keys.env.example keys.env     # then edit: paste YOUR keys after each =
+python3 -m dexiwa.main --check   # the cloud section must say [ok]
 ```
 
-The cat then plans on the cloud (fast failover if a provider errors /
-rate-limits: next one answers, last-good one is tried first) and the local
-Ollama stays only as the OFFLINE last resort. In cloud mode you can reclaim
-the local brain disk:
+The startup line then shows the chain, e.g.
+`brain keys loaded from ./keys.env ... cloud=on (groq, google, cloudflare, minimax)`.
+
+| Provider | Key env(s) | Where to get it | Default model | Free tier |
+| --- | --- | --- | --- | --- |
+| Groq | `GROQ_API_KEY` | console.groq.com → API Keys | `openai/gpt-oss-20b` | 10 RPM / 100 RPD / 8K TPM / 200K TPD |
+| Google AI Studio | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | aistudio.google.com → Get API key | `gemini-2.0-flash` (SEES images — the eyes) | per-project quotas (~15 RPM flash) |
+| Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` | dash.cloudflare.com → Compute & AI → Workers AI → Use REST API → Create API Token (also copy the 32-char Account ID on that page) | `@cf/openai/gpt-oss-20b` (native tool calls, verified live 2026-12-28) | 10,000 Neurons/day, hard stop |
+| OpenRouter | `OPENROUTER_API_KEY` | openrouter.ai/keys | `deepseek/deepseek-chat-v3-0324:free` | 20 RPM / 50 req/day |
+| GLM | `GLM_API_KEY` or `ZHIPU_API_KEY` | open.bigmodel.cn | `glm-4-flash` | free flash tier |
+| MiniMax | `MINIMAX_API_KEY` | platform.minimaxi.chat | `MiniMax-M4` | PREPAID — needs balance, else HTTP 402 (skipped by failover) |
+| any OpenAI-compatible | `DEXIWA_CLOUD_URL` + `_KEY` + `_MODEL` | yours | yours | yours |
+
+**The free-tier guard (v13, "dont cross limit at any how"):** the router
+counts requests and tokens per provider — Groq 8 RPM / 90 RPD / 6K TPM /
+150K TPD caps (20-25% under your plan limits), Cloudflare's EXACT
+`usage.neurons` per reply with a 9,000/day stop, OpenRouter 15 RPM / 45 RPD
+— and skips a provider for exactly as long as its window needs to reopen
+(the next provider answers; the print says `free-tier window full`).
+Daily counters persist in `~/.local/share/dexiwa/brain_budget.json`, so a
+restart never resets the day. Failover is sticky: the provider that last
+answered is tried first; a provider that errors/429s/answers-empty is
+cooled down 60 s and the next one answers; the local Ollama stays the
+OFFLINE last resort. In cloud mode you can reclaim the local brain disk:
 
 ```bash
 ollama rm qwen3.5:2b   # optional: -3 GB; keep it if you want offline fallback
 ```
 
-Model ids are env-overridable (`GROQ_MODEL`, `GOOGLE_MODEL`, ... plus
-`*_VISION_MODEL` for image-capable variants); provider priority via the
-`brain_providers` field in `~/.local/share/dexiwa/config.json`
-(e.g. `"groq,google,local"`). Keys are env-only — never written to files.
+Model ids are env-overridable (`GROQ_MODEL`, `GOOGLE_MODEL`,
+`CLOUDFLARE_MODEL`, ... plus `*_VISION_MODEL` for image-capable variants);
+provider priority via the `brain_providers` field in
+`~/.local/share/dexiwa/config.json` (e.g. `"groq,google,local"`).
+Keys are env/keys.env-only — never written to any committed file.
+
+**Security:** keys you paste in chat or share anywhere are burned — rotate
+them at the provider console when in doubt. `keys.env` is gitignored; if
+you ever `git add -f keys.env`, rotate every key in it immediately.
 
 ### 3b. Local-only brain (the v9 default; works offline)
 

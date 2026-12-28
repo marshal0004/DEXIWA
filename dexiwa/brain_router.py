@@ -27,17 +27,26 @@ OllamaClient through, tests unchanged).
 Contract (spec):
 - providers_from_env(env, order) reads ONLY the env dict given to it.
   Built-ins, enabled by their key env var being non-empty:
-    groq       GROQ_API_KEY        model llama-3.3-70b-versatile (text)
-    google     GOOGLE_API_KEY or   model gemini-2.0-flash (sees images)
-               GEMINI_API_KEY
-    openrouter OPENROUTER_API_KEY  model deepseek/deepseek-chat-v3-0324:free
-    glm        GLM_API_KEY or      model glm-4-flash
-               ZHIPU_API_KEY
-    minimax    MINIMAX_API_KEY     model MiniMax-M2
-    custom     DEXIWA_CLOUD_URL +  model DEXIWA_CLOUD_MODEL
-               DEXIWA_CLOUD_KEY
+    groq        GROQ_API_KEY             model openai/gpt-oss-20b (text)
+    google      GOOGLE_API_KEY or        model gemini-2.0-flash (sees images)
+                GEMINI_API_KEY
+    cloudflare  CLOUDFLARE_API_TOKEN +   model @cf/openai/gpt-oss-20b
+                CLOUDFLARE_ACCOUNT_ID     (verified live 2026-12-28: native
+                                          tool calls, usage.neurons exact)
+    openrouter  OPENROUTER_API_KEY       model deepseek/deepseek-chat-v3-0324:free
+    glm         GLM_API_KEY or           model glm-4-flash
+                ZHIPU_API_KEY
+    minimax     MINIMAX_API_KEY          model MiniMax-M4 (prepaid: 402
+                                          until balance is topped up)
+    custom      DEXIWA_CLOUD_URL +       model DEXIWA_CLOUD_MODEL
+                DEXIWA_CLOUD_KEY
   Every model id is overridable via <NAME>_MODEL / <NAME>_VISION_MODEL
   env vars (free-tier lineups churn weekly; failover absorbs a 404).
+  v13 free-tier guard ("dont cross limit at any how"): each provider has
+  client-side caps (rpm/rpd/tpm/tpd, cloudflare neurons/day) enforced
+  BEFORE a request is built — a full window skips the provider (never
+  fails it) until it reopens, the next provider answers, and the daily
+  counters persist in a state file so restarts never reset the day.
   order="" (default) = auto: every provider that has a key, in the
   canonical order above, then local last. An explicit order —
   "groq,google,local" — fixes the priority; "local" means include the
@@ -67,6 +76,7 @@ Contract (spec):
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
@@ -81,14 +91,25 @@ from .prompts import strip_thinking
 #: Built-in provider table. key_envs are tried in order; "" model env
 #: falls back to the default. vision_model "" = provider is text-only
 #: (an explicit <NAME>_VISION_MODEL makes it serve images too).
+#: "caps" = the client-side free-tier guard (v13): rpm/rpd/tpm/tpd and
+#: Cloudflare's neurons/day, 0 = unlimited on that axis. Defaults sit
+#: comfortably UNDER every published free limit so the router never
+#: builds a request that crosses one ("dont cross limit at any how" —
+#: user law 2026-12-28); when a window is full the provider is SKIPPED
+#: (not failed) until it reopens and the next provider answers.
+#: Models verified against the live catalogs 2026-12-28 (Groq Developer
+#: plan line-up, the Cloudflare /ai/models search list, MiniMax /v1/models).
 BUILTIN_PROVIDERS: dict[str, dict] = {
     "groq": {
         "base": "https://api.groq.com/openai/v1",
         "key_envs": ("GROQ_API_KEY",),
         "model_env": "GROQ_MODEL",
-        "model": "llama-3.3-70b-versatile",
+        "model": "openai/gpt-oss-20b",
         "vision_model_env": "GROQ_VISION_MODEL",
         "vision_model": "",
+        # Groq Developer free plan (user's table 2026-12-28):
+        # 10 RPM / 100 RPD / 8K TPM / 200K TPD. Caps 20-25% under.
+        "caps": {"rpm": 8, "rpd": 90, "tpm": 6_000, "tpd": 150_000},
     },
     "google": {
         "base": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -97,6 +118,26 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
         "model": "gemini-2.0-flash",
         "vision_model_env": "GOOGLE_VISION_MODEL",
         "vision_model": "gemini-2.0-flash",  # the default model sees images
+        # AI Studio free quotas are generous per-project; the guard only
+        # keeps a polite distance, 429s fail-over anyway.
+        "caps": {"rpm": 12, "rpd": 900, "tpm": 200_000, "tpd": 8_000_000},
+    },
+    "cloudflare": {
+        # built dynamically from CLOUDFLARE_ACCOUNT_ID (special case in
+        # providers_from_env): .../client/v4/accounts/<ID>/ai/v1
+        "key_envs": ("CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"),
+        "account_envs": ("CLOUDFLARE_ACCOUNT_ID", "CF_ACCOUNT_ID"),
+        "model_env": "CLOUDFLARE_MODEL",
+        "model": "@cf/openai/gpt-oss-20b",
+        "vision_model_env": "CLOUDFLARE_VISION_MODEL",
+        "vision_model": "@cf/meta/llama-4-scout-17b-16e-instruct",
+        # Workers AI free tier: 10,000 Neurons/day HARD STOP (no overage
+        # charges, but no more answers either). Verified live 2026-12-28:
+        # gpt-oss-20b costs ~3.3 neurons for a small call and the reply's
+        # usage reports the exact neuron cost; the router counts them and
+        # stops at 9,000 (100-neuron preflight headroom).
+        "caps": {"rpm": 10, "rpd": 0, "tpm": 10_000, "tpd": 0,
+                 "neurons_pd": 9_000},
     },
     "openrouter": {
         "base": "https://openrouter.ai/api/v1",
@@ -105,6 +146,8 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
         "model": "deepseek/deepseek-chat-v3-0324:free",
         "vision_model_env": "OPENROUTER_VISION_MODEL",
         "vision_model": "",
+        # OpenRouter free: 20 req/min, 50 req/day.
+        "caps": {"rpm": 15, "rpd": 45, "tpm": 0, "tpd": 0},
     },
     "glm": {
         "base": "https://open.bigmodel.cn/api/paas/v4",
@@ -113,31 +156,152 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
         "model": "glm-4-flash",
         "vision_model_env": "GLM_VISION_MODEL",
         "vision_model": "",
+        "caps": {},
     },
     "minimax": {
         "base": "https://api.minimaxi.chat/v1",
         "key_envs": ("MINIMAX_API_KEY",),
         "model_env": "MINIMAX_MODEL",
-        "model": "MiniMax-M2",
+        "model": "MiniMax-M4",
         "vision_model_env": "MINIMAX_VISION_MODEL",
         "vision_model": "",
+        # prepaid: 402 insufficient_balance until credit is added; the
+        # failover skips it automatically, no guard needed.
+        "caps": {},
     },
 }
 
 #: Auto order when brain_providers is empty: cloud first, local last.
-AUTO_ORDER = ("groq", "google", "openrouter", "glm", "minimax", "custom")
+AUTO_ORDER = ("groq", "google", "cloudflare", "openrouter", "glm", "minimax")
 
 _RETRY_AFTER_CAP_S = 15 * 60  # never trust a silly-large Retry-After
 
 
+class _RateBudget:
+    """Client-side free-tier guard for one provider ("dont cross limit at
+    any how" — user law 2026-12-28).
+
+    Four axes plus Cloudflare's Neurons/day: rpm / rpd / tpm / tpd /
+    neurons_pd (0 = unlimited on that axis). blocked_for(est_tokens)
+    returns how long to wait before a request with ~est_tokens tokens MAY
+    be sent (0 = allowed now); record(tokens, neurons) runs AFTER the
+    provider answered. The minute window is a list of (t, tokens) stamps
+    pruned at 60 s; the daily counters roll over at local midnight. Pure
+    arithmetic, every entry point wrapped — a broken guard must never
+    block the cat. Daily counters persist (BrainRouter state file) so a
+    restart does not reset the day."""
+
+    __slots__ = ("rpm", "rpd", "tpm", "tpd", "neurons_pd", "neurons_headroom",
+                 "_win", "_day", "_day_reqs", "_day_tokens", "_day_neurons")
+
+    def __init__(self, rpm: int = 0, rpd: int = 0, tpm: int = 0, tpd: int = 0,
+                 neurons_pd: int = 0, neurons_headroom: float = 100.0):
+        self.rpm = int(rpm or 0)
+        self.rpd = int(rpd or 0)
+        self.tpm = int(tpm or 0)
+        self.tpd = int(tpd or 0)
+        self.neurons_pd = int(neurons_pd or 0)
+        self.neurons_headroom = float(neurons_headroom)
+        self._win: list[tuple[float, int]] = []
+        self._day = time.strftime("%Y-%m-%d")
+        self._day_reqs = 0
+        self._day_tokens = 0
+        self._day_neurons = 0.0
+
+    # ------------------------------------------------------- windows --
+
+    def _rollover(self) -> None:
+        today = time.strftime("%Y-%m-%d")
+        if today != self._day:
+            self._day = today
+            self._day_reqs = 0
+            self._day_tokens = 0
+            self._day_neurons = 0.0
+
+    def _prune(self, now: float) -> None:
+        while self._win and now - self._win[0][0] >= 60.0:
+            self._win.pop(0)
+
+    @staticmethod
+    def _seconds_to_midnight() -> float:
+        lt = time.localtime()
+        secs_today = lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec
+        return float(min(86_400 - secs_today, 86_400))
+
+    # ------------------------------------------------------- queries --
+
+    def blocked_for(self, est_tokens: int = 0, now: float | None = None) -> float:
+        """Seconds until a request may be sent; 0 = allowed right now."""
+        try:
+            if not any((self.rpm, self.rpd, self.tpm, self.tpd, self.neurons_pd)):
+                return 0.0
+            if now is None:
+                now = time.monotonic()
+            self._rollover()
+            self._prune(now)
+            wait = 0.0
+            if self.rpm and len(self._win) >= self.rpm:
+                wait = max(wait, self._win[0][0] + 60.0 - now)
+            if self.tpm:
+                window_tokens = sum(tok for _, tok in self._win)
+                if window_tokens + max(0, int(est_tokens)) >= self.tpm:
+                    wait = max(wait, self._win[0][0] + 60.0 - now if self._win
+                                else 1.0)
+            if self.rpd and self._day_reqs >= self.rpd:
+                wait = max(wait, self._seconds_to_midnight())
+            if self.tpd and self._day_tokens + max(0, int(est_tokens)) >= self.tpd:
+                wait = max(wait, self._seconds_to_midnight())
+            if (self.neurons_pd
+                    and self._day_neurons + self.neurons_headroom
+                    >= self.neurons_pd):
+                wait = max(wait, self._seconds_to_midnight())
+            return max(0.0, wait)
+        except Exception:
+            return 0.0
+
+    def record(self, tokens: int = 0, neurons: float = 0.0,
+               now: float | None = None) -> None:
+        """Count one answered request (exact usage when the provider
+        reported it, the conservative estimate otherwise)."""
+        try:
+            if now is None:
+                now = time.monotonic()
+            self._rollover()
+            self._win.append((now, max(0, int(tokens))))
+            self._prune(now)
+            self._day_reqs += 1
+            self._day_tokens += max(0, int(tokens))
+            self._day_neurons += max(0.0, float(neurons or 0.0))
+        except Exception:
+            pass
+
+    # ---------------------------------------------------- persistence --
+
+    def daily_state(self) -> dict:
+        return {"day": self._day, "reqs": self._day_reqs,
+                "tokens": self._day_tokens, "neurons": self._day_neurons}
+
+    def load_daily(self, state: dict) -> None:
+        """Restore today's counters (a state file from an earlier run of
+        the same day); a different day's file is ignored."""
+        try:
+            if (state or {}).get("day") == time.strftime("%Y-%m-%d"):
+                self._day_reqs = int(state.get("reqs", 0) or 0)
+                self._day_tokens = int(state.get("tokens", 0) or 0)
+                self._day_neurons = float(state.get("neurons", 0) or 0.0)
+        except Exception:
+            pass
+
+
 class CloudProvider:
-    """One OpenAI-compatible endpoint + its key, models and health."""
+    """One OpenAI-compatible endpoint + its key, models, budget, health."""
 
     __slots__ = ("name", "base", "key", "model", "vision_model",
-                 "down_until", "failures")
+                 "down_until", "failures", "budget")
 
     def __init__(self, name: str, base: str, key: str,
-                 model: str, vision_model: str):
+                 model: str, vision_model: str,
+                 budget: "_RateBudget | None" = None):
         self.name = name
         self.base = base.rstrip("/")
         self.key = key
@@ -145,6 +309,7 @@ class CloudProvider:
         self.vision_model = vision_model
         self.down_until = 0.0
         self.failures = 0
+        self.budget = budget
 
     def model_for(self, images: bool) -> str:
         return self.vision_model if images else self.model
@@ -183,6 +348,30 @@ def providers_from_env(env: dict, order: str = ""
             vision = (env.get("DEXIWA_CLOUD_VISION_MODEL") or "").strip()
             found.append(CloudProvider("custom", url, key, model, vision))
             continue
+        if name == "cloudflare":
+            spec = BUILTIN_PROVIDERS["cloudflare"]
+            key = ""
+            for key_env in spec["key_envs"]:
+                key = (env.get(key_env) or "").strip()
+                if key:
+                    break
+            account = ""
+            for acc_env in spec["account_envs"]:
+                account = (env.get(acc_env) or "").strip()
+                if account:
+                    break
+            if not (key and account):
+                continue
+            base = (f"https://api.cloudflare.com/client/v4/accounts/"
+                    f"{account}/ai/v1")
+            model = ((env.get(spec["model_env"]) or "").strip()
+                     or spec["model"])
+            vision = ((env.get(spec["vision_model_env"]) or "").strip()
+                      or spec["vision_model"])
+            found.append(CloudProvider(
+                "cloudflare", base, key, model, vision,
+                budget=_RateBudget(**spec["caps"])))
+            continue
         spec = BUILTIN_PROVIDERS.get(name)
         if spec is None:
             continue
@@ -197,7 +386,9 @@ def providers_from_env(env: dict, order: str = ""
                  or spec["model"])
         vision = ((env.get(spec["vision_model_env"]) or "").strip()
                   or spec["vision_model"])
-        found.append(CloudProvider(name, spec["base"], key, model, vision))
+        found.append(CloudProvider(
+            name, spec["base"], key, model, vision,
+            budget=_RateBudget(**spec["caps"]) if spec.get("caps") else None))
     return found, use_local
 
 
@@ -230,24 +421,77 @@ class BrainRouter:
                  local: OllamaClient | None = None,
                  timeout: float = 90.0,
                  cooldown_s: float = 60.0,
-                 local_vision: bool = True):
+                 local_vision: bool = True,
+                 state_path: str | None = None):
         self.providers = list(providers)
         self.local = local
         self.timeout = float(timeout)
         self.cooldown_s = float(cooldown_s)
         self.local_vision = bool(local_vision)
+        #: v13: daily budget counters persist here so a restart never
+        #: resets the free-tier day (best-effort; unreadable = start at 0).
+        self.state_path = str(state_path) if state_path else None
         #: sticky order: the provider that last answered sits first
         self._order = list(self.providers)
+        if self.state_path:
+            self._load_state()
+
+    # ------------------------------------------------------------ state --
+
+    def _load_state(self) -> None:
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as fh:
+                state = json.load(fh)
+            providers = state.get("providers") or {}
+            for p in self.providers:
+                if p.budget is not None and p.name in providers:
+                    p.budget.load_daily(providers[p.name])
+        except Exception:
+            pass  # missing/corrupt state = a fresh day, never a crash
+
+    def _save_state(self) -> None:
+        if not self.state_path:
+            return
+        try:
+            state = {
+                "day": time.strftime("%Y-%m-%d"),
+                "providers": {
+                    p.name: p.budget.daily_state()
+                    for p in self.providers if p.budget is not None
+                },
+            }
+            tmp = self.state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            os.replace(tmp, self.state_path)
+        except Exception:
+            pass  # persistence is best-effort, never a crash
 
     # ------------------------------------------------------------ chain --
 
-    def _chain(self, images: bool) -> list[CloudProvider | None]:
-        """Candidate list, None = the local Ollama (always last)."""
+    def _chain(self, images: bool, est_tokens: int = 0) -> list[CloudProvider | None]:
+        """Candidate list, None = the local Ollama (always last).
+
+        v13: a provider whose free-tier window is full (RPM/RPD/TPM/TPD or
+        Cloudflare neurons) is skipped for exactly as long as the window
+        needs to reopen — marked down WITHOUT a failure counter and with a
+        dedicated think line, so 'the provider is slow' is never confused
+        with 'the provider is broken'. Limits are never crossed."""
         now = time.monotonic()
-        chain: list[CloudProvider | None] = [
-            p for p in self._order
-            if now >= p.down_until and (not images or p.vision_model)
-        ]
+        chain: list[CloudProvider | None] = []
+        for p in self._order:
+            if now < p.down_until:
+                continue
+            if images and not p.vision_model:
+                continue
+            wait = p.budget.blocked_for(est_tokens) if p.budget else 0.0
+            if wait > 0:
+                p.down_until = max(p.down_until, now + wait)
+                print(f"[brain] {p.name}: free-tier window full "
+                      f"— next provider answers (window reopens in "
+                      f"{wait:.0f}s; the limit is never crossed)")
+                continue
+            chain.append(p)
         if self.local is not None and (not images or self.local_vision):
             chain.append(None)
         return chain
@@ -315,7 +559,11 @@ class BrainRouter:
              think=None, keep_alive: str = "30m",
              images: list[str] | None = None,
              options: dict | None = None) -> dict:
-        for entry in self._chain(bool(images)):
+        # conservative preflight estimate: JSON is ~3 chars/token, so //3
+        # OVER-counts (better to skip a provider than to cross a limit)
+        est = (len(json.dumps(messages))
+               + len(json.dumps(tools or []))) // 3
+        for entry in self._chain(bool(images), est):
             if entry is None:  # local last resort
                 return self.local.chat(
                     model, messages, tools=tools, think=think,
@@ -355,10 +603,11 @@ class BrainRouter:
             reply = {"role": "assistant", "content": content}
             if tool_calls:
                 reply["tool_calls"] = tool_calls
+            self._record_usage(entry, data.get("usage"), est, content)
             return normalize_tool_calls(reply)
         raise OllamaError(
             "all brain providers are down — set another API key "
-            "(GROQ/GOOGLE/OPENROUTER/GLM) or start the local ollama")
+            "(GROQ/GOOGLE/CLOUDFLARE/OPENROUTER/GLM) or start the local ollama")
 
     # ---------------------------------------------------------- stream --
 
@@ -366,7 +615,9 @@ class BrainRouter:
                     tools: list[list[dict] | dict] | None = None,
                     think=None, keep_alive: str = "30m",
                     on_text=None, options: dict | None = None) -> dict:
-        for entry in self._chain(False):
+        est = (len(json.dumps(messages))
+               + len(json.dumps(tools or []))) // 3
+        for entry in self._chain(False, est):
             if entry is None:  # local last resort
                 return self.local.stream_chat(
                     model, messages, tools=tools, think=think,
@@ -378,6 +629,7 @@ class BrainRouter:
             deadline = time.monotonic() + self.timeout
             parts: list[str] = []
             tool_parts: dict[int, dict] = {}
+            usage: dict = {}
             try:
                 with self._request(entry, body) as resp:
                     for raw in resp:
@@ -393,6 +645,8 @@ class BrainRouter:
                             chunk = json.loads(payload)
                         except ValueError:
                             continue
+                        if isinstance(chunk.get("usage"), dict):
+                            usage = chunk["usage"]  # final chunk carries it
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
@@ -436,10 +690,29 @@ class BrainRouter:
                                    "arguments": slot.get("arguments") or ""}}
                     for _, slot in sorted(tool_parts.items())
                 ]
+            self._record_usage(entry, usage, est, content)
             return normalize_tool_calls(reply)
         raise OllamaError(
             "all brain providers are down — set another API key "
-            "(GROQ/GOOGLE/OPENROUTER/GLM) or start the local ollama")
+            "(GROQ/GOOGLE/CLOUDFLARE/OPENROUTER/GLM) or start the local ollama")
+
+    def _record_usage(self, entry: CloudProvider, usage: dict | None,
+                      est: int, content: str) -> None:
+        """v13: count the answered request against the free-tier guard.
+        Exact when the provider reported usage (total_tokens, Cloudflare's
+        neurons); otherwise the conservative estimate + reply length."""
+        if entry.budget is None:
+            return
+        try:
+            u = usage if isinstance(usage, dict) else {}
+            tokens = int(u.get("total_tokens") or 0)
+            if tokens <= 0:
+                tokens = int(est) + len(content) // 4
+            neurons = float(u.get("neurons") or 0.0)
+            entry.budget.record(tokens, neurons)
+            self._save_state()
+        except Exception:
+            pass  # accounting must never break the reply
 
     @staticmethod
     def _absorb_tool_delta(tool_parts: dict[int, dict], call: dict) -> None:

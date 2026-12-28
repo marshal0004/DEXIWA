@@ -24,6 +24,7 @@ Contract (spec, checked by tests/test_ollama_client.py):
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import Callable
@@ -155,6 +156,155 @@ def normalize_tool_calls(reply: dict) -> dict:
     else:
         reply.pop("tool_calls", None)
     return reply
+
+
+# ---- v13: client-side tool-call extraction (the raw-mode retry) ----
+# LIVE failure 2026-12-28: qwen3.5:2b occasionally mis-nests its own XML
+# tool call ("XML syntax error on line 3: element <function> closed by
+# </parameter>") and Ollama's SERVER-side Go parser then refuses the whole
+# reply with HTTP 500 — no content, no tool_calls, the turn died. The fix:
+# retry the call with the tool manifest IN the prompt (no API `tools` param,
+# so the server never tool-parses) and extract the call from the raw text
+# HERE, tolerantly: fenced ```tool_code/```json blocks, bare
+# {"name": ..., "arguments": {...}} JSON, and the <function>/<parameter>
+# XML shape INCLUDING the malformed variants (missing </function>, a
+# <parameter> closed by the next tag, an unclosed tail).
+
+#: one <function ...> ... </function> region; an unclosed region runs to
+#: the next <function>, a closing tag or end-of-text (the live shape).
+_FN_REGION_RE = re.compile(
+    r"<function\b[^>]*>.*?(?:</function>|(?=<function\b)|\Z)", re.DOTALL)
+#: inside a region: <name>x</name>, <function name="x">/<function=x> attrs
+_FN_NAME_TAG_RE = re.compile(r"<name>(.*?)</name>", re.DOTALL)
+_FN_NAME_ATTR_RE = re.compile(r"<function\b[^>]*\bname=[\"']([^\"']+)[\"']")
+_PARAM_RE = re.compile(
+    r"<parameter\b[^>]*\bname=[\"']([^\"']+)[\"'][^>]*>"
+    r"(.*?)(?:</parameter>|(?=<parameter\b)|(?=</function>)|(?=<function\b)|\Z)",
+    re.DOTALL)
+#: fenced ```tool_code / ```json blocks (qwen's native calling shape)
+_FENCED_RE = re.compile(r"```[a-zA-Z_]*\s*\n(.*?)```", re.DOTALL)
+
+
+def _coerce_value(text: str):
+    """XML parameter values arrive as raw text; numbers/booleans/null and
+    JSON objects/arrays parse to their types, everything else stays str."""
+    t = text.strip()
+    if not t:
+        return ""
+    try:
+        parsed = json.loads(t)
+        if isinstance(parsed, (dict, list, int, float, bool)) or parsed is None:
+            return parsed
+    except ValueError:
+        pass
+    return t
+
+
+def _from_function_xml(text: str) -> list[dict]:
+    """Parse <function> XML regions (tolerant of the malformed shapes)."""
+    calls: list[dict] = []
+    for region in _FN_REGION_RE.findall(text):
+        name = None
+        m = _FN_NAME_TAG_RE.search(region)
+        if m:
+            name = m.group(1).strip()
+        if not name:
+            m = _FN_NAME_ATTR_RE.search(region)
+            if m:
+                name = m.group(1).strip()
+        if not name:
+            continue  # not a function region we can trust
+        args: dict = {}
+        for pm in _PARAM_RE.finditer(region):
+            args[pm.group(1).strip()] = _coerce_value(pm.group(2))
+        calls.append({"name": name, "arguments": args})
+    return calls
+
+
+def _from_json_candidates(text: str) -> list[dict]:
+    """Parse fenced ``` blocks and balanced {...} objects that look like
+    {"name": ..., "arguments": {...}} tool calls. Fenced regions are blanked
+    out before the bare-object scan so a fenced call is never counted
+    twice."""
+    calls: list[dict] = []
+    candidates: list[str] = [b.strip() for b in _FENCED_RE.findall(text)]
+    scan_text = _FENCED_RE.sub(lambda m: " " * len(m.group(0)), text)
+    if "{" in scan_text and '"name"' in scan_text:
+        depth = 0
+        start = -1
+        in_str = False
+        escape = False
+        for i, ch in enumerate(scan_text):
+            if escape:
+                escape = False
+                continue
+            if ch == "\\":
+                escape = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch == "}":
+                if depth > 0:
+                    depth -= 1
+                    if depth == 0 and start >= 0:
+                        candidates.append(scan_text[start : i + 1])
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or not obj.get("name"):
+            continue
+        args = (obj.get("arguments") if obj.get("arguments") is not None
+                else obj.get("parameters"))
+        if args is None:
+            args = {}
+        calls.append({"name": str(obj["name"]), "arguments": args})
+    return calls
+
+
+def extract_tool_calls(content: str, known: set[str] | None = None) -> list[dict]:
+    """Extract tool calls from raw model text (the raw-mode retry parser).
+
+    Accepts: fenced ```tool_code/```json blocks with {"name": ...,
+    "arguments": {...}}, bare JSON objects with a "name" key, and the
+    <function><name>...</name><parameter name="x">v</parameter></function>
+    XML shape INCLUDING malformed variants (missing </function>, parameter
+    closed by the next tag). `known`: when given, only names in the set are
+    kept (garbage from prose never dispatches). Returns OpenAI-style
+    [{type, function: {name, arguments(dict)}}]; [] when nothing parseable.
+    Pure; never raises; never invents calls."""
+    text = str(content or "")
+    if "<function" not in text and "```" not in text and '"name"' not in text:
+        return []
+    raw = _from_function_xml(text) or _from_json_candidates(text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for call in raw:
+        name = str(call.get("name") or "").strip()
+        if not name:
+            continue
+        if known is not None and name not in known:
+            continue
+        args = _repair_arguments(call.get("arguments"))
+        fingerprint = name + "|" + json.dumps(args, sort_keys=True,
+                                               ensure_ascii=False)
+        if fingerprint in seen:  # fenced + bare scans must not double-count
+            continue
+        seen.add(fingerprint)
+        out.append({
+            "id": "",
+            "type": "function",
+            "function": {"name": name, "arguments": args},
+        })
+    return out
 
 
 class OllamaClient:

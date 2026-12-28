@@ -152,3 +152,45 @@ def system_prompt(tools: list[str], no_think: bool = True) -> str:
 
 def action_prompt(user_text: str) -> str:
     return user_text
+
+
+def raw_tools_manifest(schemas: list) -> str:
+    """v13: compact text manifest of the tool schemas for the raw-mode retry.
+
+    When Ollama's server-side tool parser rejects a reply (the 2026-12-28
+    live HTTP 500 "XML syntax error ... element <function> closed by
+    </parameter>"), the retry sends NO `tools` param — the server then
+    never tool-parses — and this manifest carries the tools IN the prompt.
+    The model answers with a fenced ```tool_code JSON block or the
+    <function> XML shape; dexiwa.ollama_client.extract_tool_calls reads
+    both tolerantly client-side. Never raises; empty schemas -> "".
+    """
+    try:
+        entries: list[str] = []
+        for t in schemas or []:
+            fn = (t or {}).get("function", {}) if isinstance(t, dict) else {}
+            if not fn:
+                continue
+            params = sorted((fn.get("parameters") or {}).get("properties", {})
+                           or {})
+            desc = " ".join(str(fn.get("description") or "").split())
+            entries.append(
+                f"- {fn.get('name')}: {desc}"
+                + (f" (params: {', '.join(params)})" if params else "")
+            )
+    except Exception:
+        return ""
+    if not entries:
+        return ""
+    return (
+        "TOOLS you may call. To act, reply ONLY with a tool call in ONE of "
+        "these two shapes — no prose around it:\n"
+        "```tool_code\n"
+        '{"name": "<tool name>", "arguments": {<json arguments>}}\n'
+        "```\n"
+        'or XML: <function><name>tool name</name>'
+        '<parameter name="arg">value</parameter></function>\n'
+        "Call multiple tools by giving multiple blocks. After the final "
+        "tool result you will get another turn to speak.\n"
+        + "\n".join(entries)
+    )
