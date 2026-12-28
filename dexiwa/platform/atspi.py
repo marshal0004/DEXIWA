@@ -450,6 +450,26 @@ def _try_bindings() -> list[Any]:
     return modules
 
 
+def binding_available() -> bool:
+    """True when pyatspi or gi.Atspi imports in THIS python process.
+
+    v13 registration gate (the v12.4 UI-TARS island law applied to the
+    element hands): the tools are registered ONLY when the binding is
+    importable by the python that runs dexiwa. The live failure this kills
+    (2026-12-28): dexiwa ran under pyenv 3.11.9 while python-gobject was
+    installed for the SYSTEM python (3.13) — `gi` is a C extension, ABI-
+    incompatible across versions, so the import failed there while
+    succeeding for /usr/bin/python3. The dead read_elements/click_element/
+    type_into_element tools still sat in the brain's schema (tools=29),
+    their descriptions told the 2B model to PREFER them, and the "click the
+    search box" turn walked straight into
+    `FAIL: element_hands_unavailable: ... pacman -S python3-gi` — advice
+    for a human, useless to the model mid-turn. Gating registration means
+    a box without the binding never offers the dead tools at all.
+    """
+    return bool(_try_bindings())
+
+
 _STATE_ENABLED = ("STATE_ENABLED",)
 _STATE_SENSITIVE = ("STATE_SENSITIVE",)
 _STATE_FOCUSED = ("STATE_FOCUSED",)

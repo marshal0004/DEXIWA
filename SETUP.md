@@ -60,18 +60,32 @@ ollama serve               # or enable the systemd service
 
 ## 4. First run — what downloads, what you should SEE
 
-### 4a. The element hands (v11, optional but recommended — 0 GB)
+### 4a. The element hands (v13, optional but recommended — 0 GB)
+
+Two install routes — pick the one matching the python that runs dexiwa:
 
 ```bash
-sudo pacman -S at-spi2-core python3-gi
+# A) dexiwa runs under pyenv/venv (your case: pyenv 3.11.9):
+sudo pacman -S --needed gobject-introspection glib2-devel   # build deps, once
+pip install PyGObject                                        # gi for THIS python
+
+# B) dexiwa runs with the system python (/usr/bin/python3):
+sudo pacman -S at-spi2-core python-gobject
+
 gsettings set org.gnome.desktop.interface toolkit-accessibility true
 ```
 
 then RESTART the apps you want the cat to control (Firefox publishes its
 accessibility tree on next launch). The brain can then click/type controls
 BY NAME (`read_elements` → `click_element('Search')`) with the exact
-rectangles the OS reports — no coordinate guessing, no model. Without it
-the vision lane (screenshot + cloud eyes) keeps covering clicks.
+rectangles the OS reports — no coordinate guessing, no model.
+
+Why the separate route: `gi` is a compiled C extension — the system
+`python-gobject` only works for the system python. Under pyenv it is
+invisible no matter what pacman installs. Since v13 the element tools are
+registered ONLY when the binding imports in the running python (the island
+law: a dead tool never enters the brain's schema); without it, clicks go
+to `uitars_click` (the vision hand) and nothing else changes.
 
 ### 4b. The ears — tuning the accuracy (v11 defaults are the fix)
 

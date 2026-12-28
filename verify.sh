@@ -151,10 +151,10 @@ else
     fi
 fi
 
-echo "== 2c. v11 element hands (AT-SPI over D-Bus) =="
+echo "== 2c. element hands (AT-SPI over D-Bus; registration gate v13) =="
 if python3 -c "import gi; gi.require_version('Atspi','2.0')" 2>/dev/null \
    || python3 -c "import pyatspi" 2>/dev/null; then
-    echo "[ok] AT-SPI binding importable (read_elements / click_element / type_into_element)"
+    echo "[ok] AT-SPI binding importable in THIS python (read_elements / click_element / type_into_element registered)"
     if command -v gdbus >/dev/null \
        && gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
            --method org.a11y.Bus.GetAddress >/dev/null 2>&1; then
@@ -165,8 +165,13 @@ if python3 -c "import gi; gi.require_version('Atspi','2.0')" 2>/dev/null \
         echo "       then RESTART the apps (Firefox publishes its tree on next launch)"
     fi
 else
-    echo "[info] AT-SPI binding missing — element hands OFF (vision lane covers clicks):"
-    echo "       sudo pacman -S at-spi2-core python3-gi"
+    echo "[info] AT-SPI binding NOT importable in THIS python — the element tools stay"
+    echo "       UNREGISTERED (island law: no dead tools in the brain's schema;"
+    echo "       clicks use uitars_click instead — this is the 2026-12-28 live fix)."
+    echo "       to enable: sudo pacman -S at-spi2-core python-gobject  (the SYSTEM python)"
+    echo "       running dexiwa under pyenv/venv? the system gi is INVISIBLE there —"
+    echo "       use: pip install PyGObject   (needs sudo pacman -S gobject-introspection glib2-devel)"
+    echo "       then: gsettings set org.gnome.desktop.interface toolkit-accessibility true && restart apps"
 fi
 
 echo "== 3. environment self-check (captures a REAL frame, F4) =="

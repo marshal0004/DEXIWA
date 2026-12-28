@@ -747,10 +747,12 @@ def register_desktop_tools(registry, vision=None, dexter_url: str = "") -> None:
         from .dexter import register_dexter_tools
 
         register_dexter_tools(registry, dexter_url)
-    # v11: the element hands (AT-SPI) — read/click/type controls BY NAME,
+    # v13: the element hands (AT-SPI) — read/click/type controls BY NAME,
     # exact rectangles from the OS, no coordinate guessing (the JARVIS
-    # element-not-coordinate law). Registered on every box; when AT-SPI is
-    # absent the tools answer honestly and the vision lane stays.
+    # element-not-coordinate law). Registration is gated on the binding
+    # being importable in THIS python (the island law, like uitars): a
+    # dead backend never enters the schema; register_atspi_tools prints
+    # the enabling recipe itself and returns False.
     try:
         from .atspi_tools import register_atspi_tools
 

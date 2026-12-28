@@ -316,11 +316,14 @@ def run_check(cfg) -> int:
             print("[ok] element hands: AT-SPI binding live "
                   "(read_elements / click_element / type_into_element)")
         else:
-            print("[info] element hands OFF — to enable: "
-                  "sudo pacman -S at-spi2-core python3-gi && "
-                  "gsettings set org.gnome.desktop.interface "
-                  "toolkit-accessibility true, then restart the apps "
-                  "(vision lane keeps covering clicks)")
+            print("[info] element hands OFF — the AT-SPI binding does not "
+                  "import in THIS python. On Arch: sudo pacman -S "
+                  "at-spi2-core python-gobject (system python only); under "
+                  "pyenv/venv the system gi is INVISIBLE — run instead: "
+                  "pip install PyGObject (needs sudo pacman -S "
+                  "gobject-introspection glib2-devel). Then gsettings set "
+                  "org.gnome.desktop.interface toolkit-accessibility true "
+                  "and restart the apps. Clicks meanwhile: uitars_click.")
     except Exception:
         pass
     print(f"[info] echo guard: {'on' if getattr(cfg, 'echo_guard', True) else 'off'}; "

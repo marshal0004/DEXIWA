@@ -12,37 +12,71 @@ coordinate tools: "prefer click_element over click" — the DeskDive
 doctrine (LINUX.md "delivery_mode:foreground must never be auto-selected"
 applied to clicks: a guess must never be auto-selected over a fact).
 
-Contract (tests/test_atspi_hands.py + tests/test_tools_all.py):
-- register_atspi_tools(registry) registers read_elements, click_element,
-  type_into_element — on EVERY machine, headless included (honest errors
-  beat tools that appear and disappear between test boxes).
+Contract (tests/test_element_gate.py + tests/test_atspi_hands.py):
+- register_atspi_tools(registry) registers the three tools ONLY when
+  atspi.binding_available() is True; otherwise it registers NOTHING,
+  prints one [tools] line with the exact enabling recipe and returns
+  False (the v12.4 UI-TARS island register/return discipline).
 - Each tool: {"ok": True, ...} on success; {"ok": False, "error": ...}
   otherwise — never raises. Refusals (disabled/hidden/protected fields)
   and not-found (with close candidates) are reported as errors with the
   reason, exactly the JARVIS screenact discipline: an honest failure,
   never a silent no-op.
-- On machines without AT-SPI the error says how to enable it and names
-  the fallback lane (vision click).
+- Runtime unavailability (binding imports but the bus is dead mid-turn)
+  answers with a MODEL-actionable error steering to uitars_click — never
+  'install packages', which a model cannot do mid-turn.
+
+v13 — THE ISLAND LAW (the 2026-12-28 live failure): registration is GATED
+on platform.atspi.binding_available(), exactly like the v12.4 UI-TARS
+island: a binding this python cannot import means the tools are NOT in
+the schema at all. The live bug: dexiwa ran under pyenv 3.11.9 while
+python-gobject was installed for the SYSTEM python — `gi` is a C
+extension, ABI-incompatible across versions, so it imported for
+/usr/bin/python3 but not for the cat, the dead tools still sat in the
+schema with "PREFER this" descriptions, and the "click the search box"
+turn burned 18.8 s walking into element_hands_unavailable while the
+working uitars_click lane sat unused.
 """
 
 from __future__ import annotations
 
 
-def register_atspi_tools(registry) -> None:
+def register_atspi_tools(registry) -> bool:
     from ..platform import atspi as atspi_mod
+
+    if not atspi_mod.binding_available():
+        # The island law (v13): a dead backend must not appear in the
+        # schema. Registering unavailable element tools makes the 2B
+        # brain PREFER them (their descriptions say so) and then fail.
+        print(
+            "[tools] element hands OFF — no AT-SPI binding in THIS python "
+            "(pyatspi / gi.Atspi unimportable here); read_elements / "
+            "click_element / type_into_element stay UNREGISTERED, the "
+            "brain will use uitars_click for clicks. To enable: under "
+            "pyenv/venv run `pip install PyGObject` (needs sudo pacman -S "
+            "gobject-introspection glib2-devel), or run dexiwa with "
+            "/usr/bin/python3; then `gsettings set "
+            "org.gnome.desktop.interface toolkit-accessibility true` and "
+            "RESTART the apps (Firefox publishes its tree on next launch)."
+        )
+        return False
 
     def _hands():
         return atspi_mod.hands()
 
     def _unavailable() -> dict:
+        # Runtime path (binding imports, the bus is not answering — e.g.
+        # toolkit-accessibility off). The error must be ACTIONABLE BY THE
+        # MODEL: steer to the vision hand; never tell a 2B model to run
+        # pacman mid-turn (the v11 wording did exactly that).
         return {
             "ok": False,
-            "error": "element_hands_unavailable: no accessibility binding. "
-                     "Install at-spi2-core + python3-gi (Arch: pacman -S "
-                     "at-spi2-core python3-gi) and enable "
-                     "gsettings set org.gnome.desktop.interface "
-                     "toolkit-accessibility true, then RESTART the app; "
-                     "meanwhile use the vision lane (screenshot + look_and_click).",
+            "error": "element_hands_unavailable: the accessibility bus "
+                     "is not answering in this session — do NOT retry this "
+                     "tool this turn. Use uitars_click for clicking by "
+                     "description, or click + type_text with real "
+                     "coordinates.",
+            "action": "call uitars_click instead",
         }
 
     def _guard(fn):
@@ -148,3 +182,4 @@ def register_atspi_tools(registry) -> None:
          }, "additionalProperties": False},
         _guard(type_into_element),
     )
+    return True
