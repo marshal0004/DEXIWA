@@ -267,7 +267,11 @@ class TestSystemTools:
     def test_list_dir(self, tmp_path, monkeypatch):
         from dexiwa.tools import system
 
+        # v12.4 (F3): relative paths resolve against WORKDIR first, then
+        # HOME -- the test pins BOTH bases to its tmp dir so "." is the
+        # tmp dir regardless of where pytest runs
         monkeypatch.setattr(system, "HOME", tmp_path)
+        monkeypatch.setattr(system, "WORKDIR", tmp_path)
         (tmp_path / "a.txt").write_text("x")
         (tmp_path / "sub").mkdir()
         r = make_registry()

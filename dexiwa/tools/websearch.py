@@ -80,13 +80,69 @@ _TRAILERS = re.compile(
     r"\s*(?:please|now|quickly|for me|meow)[.!?]*$", re.IGNORECASE
 )
 
+#: F2 (2026-12-28 live failure: the llm lane called web_search(query=
+#: "arch linux wallpapers firefox browser") while planning "open firefox
+#: and search for arch linux wallpapers" -- Google then searched for the
+#: browser, not the wallpapers). DONOR: AryaBandhu/jiwa app/jiwa-commands.js
+#: :85-107 -- the instruction words and the WHERE-it-runs words are never
+#: part of the search payload; the strips are SHAPED (trailing replace
+#: chain applied until stable), never a global word delete, so real
+#: queries keep their subject words ("firefox extensions" survives).
+#: A trailing context cluster is stripped only when it is
+#: (a) a connector + app word ("... in firefox"), or
+#: (b) TWO OR MORE app words in a row ("... firefox browser" -- the live
+#:     failure's double tail),
+#: because a single bare trailing app word is often the SUBJECT of a real
+#: query ("extensions for firefox", "best browser").
+_APP_WORDS = (
+    r"(?:mozilla )?firefox|google chrome|chrome|chromium|brave|edge|opera|"
+    r"safari|browser|web browser|window|tab|app|application"
+)
+_CONNECTORS = r"(?:in|on|at|with|using|via|inside)"
+_CONTEXT_TAIL = re.compile(
+    rf"(?:\s+{_CONNECTORS}\s+(?:{_APP_WORDS})\b"
+    rf"|\s+(?:{_APP_WORDS})\b\s*(?:\s+(?:{_APP_WORDS})\b\s*)+)"
+    rf"[.!?]*\s*$",
+    re.IGNORECASE,
+)
+#: A connector left dangling by a strip ("... on firefox browser" ->
+#: "... on"). Only applied AFTER a real app-cluster strip, so a genuine
+#: "turn notifications on" query is never touched.
+_DANGLING_TAIL = re.compile(rf"\s+{_CONNECTORS}\s*[.!?]*$", re.IGNORECASE)
+
 _MAX_QUERY = 200
 
 
+def _strip_context(q: str) -> tuple[str, list[str]]:
+    """jiwa's trailing replace-chain: strip context clusters until stable.
+
+    Returns (clean_query, stripped_fragments) -- the fragments are for
+    honest reporting (what the tool removed, visible to the model).
+    """
+    stripped: list[str] = []
+    while True:
+        new = _CONTEXT_TAIL.sub("", q)
+        if new == q:
+            break
+        stripped.append(q[len(new):].strip(" .,!?'\""))
+        q = new
+        dangling = _DANGLING_TAIL.sub("", q)
+        if dangling != q:
+            q = dangling
+    return q.strip(), [s for s in stripped if s]
+
+
 def _clean_query(q: str) -> str:
-    q = _TRAILERS.sub("", str(q or "").strip())
-    q = q.strip().strip(".,!?\"'").strip()
-    return q[:_MAX_QUERY]
+    raw = _TRAILERS.sub("", str(q or "").strip())
+    raw = raw.strip().strip(".,!?\"'").strip()
+    cleaned, _stripped = _strip_context(raw)
+    if cleaned:
+        return cleaned[:_MAX_QUERY]
+    # The query was ONLY context words ("firefox"): keep the raw text so
+    # the caller reports a real error instead of silently searching for
+    # an empty string (jiwa :108 returns its "query" sentinel instead of
+    # an empty search).
+    return raw[:_MAX_QUERY]
 
 
 def parse_search(text: str, default_engine: str = "google") -> dict | None:
@@ -146,10 +202,11 @@ def web_search(ctx, args: dict) -> dict:
     if parsed is None:
         if not engine or engine not in ENGINES:
             engine = engine or "google"
+        cleaned = _clean_query(query)
         parsed = {
             "engine": engine,
-            "query": _clean_query(query),
-            "url": ENGINES[engine] + quote_plus(_clean_query(query)),
+            "query": cleaned,
+            "url": ENGINES[engine] + quote_plus(cleaned),
         }
     elif engine and engine in ENGINES:
         # explicit engine argument beats the phrase's own engine
@@ -169,6 +226,9 @@ def web_search(ctx, args: dict) -> dict:
         result = dict(result)
         result["engine"] = parsed["engine"]
         result["query"] = parsed["query"]
+        # F2 honesty: when the tool layer cleaned the model's query, say so
+        if parsed["query"].strip().lower() != query.strip().lower():
+            result["cleaned_from"] = query.strip()[:_MAX_QUERY]
     return result
 
 
@@ -179,8 +239,10 @@ SCHEMA = {
             "type": "string",
             "minLength": 2,
             "maxLength": 200,
-            "description": "What to search for; may name an engine "
-            "(\"arch linux on google\") — the engine is parsed out.",
+            "description": "ONLY the words to search for (e.g. \"arch "
+            "linux wallpapers\") -- NEVER the browser or app name (that "
+            "goes in the 'browser' argument). May name an engine (\"arch "
+            "linux on google\") — the engine is parsed out.",
         },
         "engine": {
             "type": "string",

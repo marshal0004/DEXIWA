@@ -30,6 +30,8 @@ Contract (spec, checked by tests/test_agent.py):
 
 from __future__ import annotations
 
+import json
+
 from .ollama_client import OllamaClient, OllamaError
 from .perception.vision import VisionLoop
 from .prompts import (
@@ -133,6 +135,20 @@ class Cancelled(Exception):
     2026-12-25: "one thing at a time, boss" for every command while a
     multi-minute CoT generation held the busy lock).
     """
+
+
+def _fingerprint(name: str, arguments: dict) -> tuple:
+    """F5 donor: localdive src/localdive/agent/loop.py:139-160 -- what a
+    person would call the same call, even when the JSON differs (case,
+    spacing, key order). The loop must notice the model re-issuing the
+    exact call that just failed, not only byte-identical repeats."""
+    try:
+        canon = json.dumps(arguments or {}, sort_keys=True,
+                           ensure_ascii=False).lower()
+    except (TypeError, ValueError):
+        canon = str(arguments or {}).lower()
+    canon = " ".join(canon.split())
+    return (str(name or "").strip().lower(), canon)
 
 
 class Agent:
@@ -560,7 +576,33 @@ class Agent:
             # terminal (live complaint 2026-12-25: ugly debug spam).
             self._status("thinking ...")
             self._add_user(text)
+            # -- F5 (2026-12-28): the dead-tool guard --
+            # Live failure: no screenshots -> the 2B model retried the SAME
+            # dead (tool, error) pairs every round for 45s until max rounds.
+            # DONORS: localdive agent/loop.py :390 (failed_calls map),
+            # :445-452 (steering injected before the next model call),
+            # :527-547 (never re-run a repeated call; stop at the cap) and
+            # NOCA executor.py :542-563 (the failure message tells the model
+            # WHY re-calling cannot help) + config tool_retries budget
+            # (NOCA config.py:214 "Consecutive corrections per executor
+            # tool before the step fails").
+            failed_calls: dict[tuple, tuple[str, str, str]] = {}
+            tool_misses = 0
+            failure_budget = max(1, int(getattr(self.cfg, "tool_failure_budget", 3)))
             for _round in range(self.cfg.max_tool_rounds):
+                if failed_calls:
+                    # localdive :445-452: the model is TOLD what already
+                    # failed before it thinks again, not after
+                    listed = "; ".join(
+                        f"{n}({a[:60]})" for n, _e, a in failed_calls.values()
+                    )
+                    self.history.append({
+                        "role": "user",
+                        "content": "[system note: these calls already failed "
+                                   f"this turn: {listed}. Choose a different "
+                                   "tool or different arguments, or tell me "
+                                   "what blocked you.]",
+                    })
                 reply = self._chat()
                 self._check_cancelled()
                 if _round == 0:
@@ -602,9 +644,71 @@ class Agent:
                     fn = call.get("function", {})
                     name = fn.get("name", "")
                     args = fn.get("arguments", {})  # object per docs probe
+                    fp = _fingerprint(name, args)
+                    if fp in failed_calls:
+                        # localdive :527-547: never re-run a call that
+                        # already failed this turn -- steer, don't burn
+                        _n, _err, _a = failed_calls[fp]
+                        self.history.append(
+                            {
+                                "role": "tool",
+                                "content": (
+                                    f"{name} already failed this turn "
+                                    f"({_err}). Re-calling it with the "
+                                    "same arguments cannot change the "
+                                    "outcome; use a different tool or "
+                                    "explain the problem to me."
+                                ),
+                                "tool_name": name,
+                            }
+                        )
+                        actions.append(name)
+                        continue
                     result = self._dispatch(name, args)
                     clocks["acted"] = _now()
                     actions.append(name)
+                    if not result.get("ok"):
+                        err = str(result.get("error", ""))[:160]
+                        failed_calls[fp] = (name, err, str(args)[:120])
+                        tool_misses += 1
+                        # NOCA executor.py :545: the failure text carries
+                        # the steering, so the 2B model reads WHY a retry
+                        # cannot help right where the error is
+                        content = (
+                            str(result)[:400]
+                            + f" [{name} failed; this exact call cannot "
+                              "change the outcome — observe again or use "
+                              "another approach]"
+                        )
+                        self.history.append(
+                            {
+                                "role": "tool",
+                                "content": content,
+                                "tool_name": name,
+                            }
+                        )
+                        if tool_misses >= failure_budget:
+                            # localdive _MAX_MISSES / NOCA
+                            # tool_retries_exhausted: stop feeding dead
+                            # tools; report honestly instead of the
+                            # max-rounds apology 45s later
+                            spoken = (
+                                "I could not finish that. These attempts "
+                                "failed: "
+                                + "; ".join(
+                                    f"{n} ({e[:80]})"
+                                    for n, e, _a in list(failed_calls.values())[:3]
+                                )
+                            )
+                            self.speak_cb(spoken)
+                            get_convo().route(
+                                "llm (tool failures)", _now() - clocks["wake"], actions
+                            )
+                            self._log_latency("llm", clocks, actions, False,
+                                              extra={"tool_failures": tool_misses})
+                            return {"spoken": spoken, "actions": actions,
+                                    "route": "llm"}
+                        continue
                     # 400 chars: prompt re-eval on every round is the hidden
                     # CPU tax; the brain needs the outcome, not the dump
                     self.history.append(

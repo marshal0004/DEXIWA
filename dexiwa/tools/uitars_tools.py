@@ -1,0 +1,119 @@
+"""The UI-TARS tools: the ONE brain-facing door of the VLA island.
+
+v12.4 (2026-12-28). DeskDive's isolation law (src/models/motor/grounding/
+mod.rs:413: "Native grounding tags describe one point. No action enters
+the Brain tool protocol") applied to dexiwa: the brain (qwen3.5:2b)
+sees exactly ONE tool -- uitars_click(target, button, count,
+near_cursor) -- and it only ever gets back
+
+    {"ok": True, "clicked": [x, y], "target": ..., "via": "uitars"}
+
+or a clean one-line error. No VLA internals (endpoints, prompts, parse
+notes, image sizes) ever enter the tool protocol or the chat history.
+
+Registration is gated by the llama-server health probe
+(platform.uitars.uitars_available): a down/unstarted server means the
+tool is NOT registered at all -- zero schema tokens for the brain,
+zero error surface for every other lane (the island law).
+"""
+
+from __future__ import annotations
+
+from ..platform.uitars import UITarsError, UITarsHand, uitars_available
+from .registry import ToolContext
+
+CLICK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "target": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120,
+            "description": "What to click, in words ('the YouTube search "
+            "box', 'the refresh button').",
+        },
+        "button": {"type": "string", "enum": ["left", "right"]},
+        "count": {"type": "integer", "minimum": 1, "maximum": 3},
+        "near_cursor": {
+            "type": "boolean",
+            "description": "True for follow-up clicks on things next to "
+            "where the pointer already is ('the button right next to it') "
+            "-- the VLA then looks at a small region around the cursor, "
+            "which is faster and more accurate.",
+        },
+    },
+    "required": ["target"],
+    "additionalProperties": False,
+}
+
+
+def _make_uitars_click(hand: UITarsHand):
+    def uitars_click(ctx: ToolContext, args: dict) -> dict:
+        target = str(args.get("target", "") or "").strip()
+        if not target:
+            return {"ok": False, "error": "invalid_args: empty target"}
+        button = str(args.get("button", "left") or "left").lower()
+        if button not in {"left", "right"}:
+            return {"ok": False, "error": f"invalid_args: unknown button {button}"}
+        count = int(args.get("count", 1) or 1)
+        if count < 1 or count > 3:
+            return {"ok": False, "error": "invalid_args: count must be 1..3"}
+        near_cursor = bool(args.get("near_cursor", False))
+        alive = (getattr(ctx, "state", None) or {}).get("alive")
+        # T3: follow-up clicks crop around the cursor (the Dexter trick)
+        roi = hand.cursor() if near_cursor else None
+        try:
+            point = hand.locate(target, roi_center=roi)
+        except UITarsError as exc:
+            return {"ok": False, "error": f"uitars: {exc}"}
+        if not point.found:
+            return {"ok": False, "error": f"not_found: {point.note or target}"}
+        try:
+            hand.click(point.x, point.y, button=button, count=count,
+                       check=alive)
+        except UITarsError as exc:
+            return {"ok": False, "error": f"uitars: {exc}"}
+        # the island contract: only clean coordinates leave the island
+        return {"ok": True, "clicked": [point.x, point.y], "target": target,
+                "via": "uitars"}
+
+    return uitars_click
+
+
+def register_uitars_tools(registry, cfg) -> None:
+    """Register uitars_click -- but ONLY when the llama-server answers.
+
+    cfg: the Config (or any object with uitars_* fields). Empty
+    uitars_url = the island stays completely unregistered (zero cost).
+    """
+    url = str(getattr(cfg, "uitars_url", "") or "").strip()
+    if not url:
+        return
+    if not uitars_available(url):
+        print(
+            f"[tools] UI-TARS island OFF — llama-server not answering at "
+            f"{url}; uitars_click stays unregistered (start llama-server "
+            "before dexiwa to enable the pixel-accurate hand; every other "
+            "tool is unaffected)"
+        )
+        return
+    hand = UITarsHand(
+        url,
+        model=str(getattr(cfg, "uitars_model", "ui-tars-2b") or "ui-tars-2b"),
+        width=int(getattr(cfg, "uitars_width", 960) or 960),
+        height=int(getattr(cfg, "uitars_height", 540) or 540),
+        roi_px=int(getattr(cfg, "uitars_roi_px", 400) or 400),
+        max_tokens=int(getattr(cfg, "uitars_max_tokens", 18) or 18),
+        timeout=float(getattr(cfg, "uitars_timeout_s", 20.0) or 20.0),
+    )
+    registry.register(
+        "uitars_click",
+        "Click a visible button/link/element by DESCRIPTION using the "
+        "UI-TARS vision-action hand — it looks at the live screen and "
+        "clicks the exact pixel (smooth human-like glide). The most "
+        "precise click for elements you can SEE on a screenshot. For "
+        "controls you know BY NAME prefer click_element; for coordinate "
+        "guessing use nothing (this tool sees for you).",
+        CLICK_SCHEMA,
+        _make_uitars_click(hand),
+    )

@@ -533,18 +533,31 @@ def _jpeg_from_image(image) -> tuple[str, int]:
 
 
 def screenshot(ctx: ToolContext, args: dict) -> dict:
+    """F1 (2026-12-28): ONE capture chain, owned by the platform layer.
+
+    The 2026-12-27 live failure: this tool ran the platform chain, THREW
+    AWAY its error when it failed, then ran its own grim/gnome-screenshot/
+    spectacle cascade -- two divergent chains, and the log could never say
+    why the gnome-shell gdbus attempt had failed. The platform chain now
+    carries every method (portal ScreenCast first on GNOME Wayland, then
+    the compositor tools, then the GNOME Shell D-Bus API, then the mss
+    last resort). The subprocess cascade below stays ONLY as the fallback
+    for boxes where the platform layer itself is unusable (no pillow,
+    exotic sessions) -- and it now reports BOTH chains' errors, so
+    nothing is ever swallowed again.
+    """
     res = _shot_from_platform(ctx)
-    if res is not None:
-        if res.get("ok"):
-            return res
-        # mss exists but failed (locked screen?): fall through to subprocess
+    if res is not None and res.get("ok"):
+        return res
+    platform_error = str((res or {}).get("error", "") or
+                         "platform capture unavailable on this box")
     path = Path("/tmp/dexiwa_screen.png")
     methods = _SHOT_WAYLAND if ctx.backend == "wayland" else _SHOT_X11
     cached = ctx.state.get("shot_method")
     if cached:
         methods = [m for m in methods if m[0] == cached] + \
                   [m for m in methods if m[0] != cached]
-    errors = []
+    errors = [f"platform: {platform_error[:140]}"]
     for name, build in methods:
         path.unlink(missing_ok=True)
         code, out, err = ctx.run(build(path))
@@ -560,8 +573,9 @@ def screenshot(ctx: ToolContext, args: dict) -> dict:
     return {
         "ok": False,
         "error": "screenshot failed — tried: " + "; ".join(errors) +
-                 ". Install one of: grim (sway/Hyprland), gnome-screenshot "
-                 "(GNOME), spectacle (KDE), scrot/maim (X11)",
+                 ". On GNOME Wayland the portal ScreenCast is the working "
+                 "route (answer the one-time sharing dialog); grim needs "
+                 "wlroots, gnome-screenshot/spectacle are optional installs",
     }
 
 

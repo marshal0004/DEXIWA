@@ -89,6 +89,11 @@ class Config:
     think_for_actions: bool = False   # DEPRECATED, ignored: brain ALWAYS runs think=False
     no_think_tag: bool = True         # append "/no_think" to the system prompt (soft switch)
     max_tool_rounds: int = 8           # hard cap on think->act cycles per turn
+    # F5 (2026-12-28): NOCA config.py:214 donor (tool_retries, "Consecutive
+    # corrections per executor tool before the step fails") -- distinct
+    # failed tool calls per turn before the loop stops feeding dead tools
+    # and reports honestly (the 45s same-error retry spiral).
+    tool_failure_budget: int = 3
     max_history_turns: int = 6        # short-term window; small prompts re-eval faster on CPU
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
     fps: int = 10                     # cat animation rate
@@ -130,6 +135,27 @@ class Config:
     # DEXIWA_API_KEY/DEXTER_API_KEY env wins over this field. For the
     # local DeskDive worker leave it empty.
     dexter_key: str = ""
+
+    # ---- v12.4: the UI-TARS-2B VLA hand (perfectly isolated island) ----
+    # qwen3.5:2b stays the brain/planner; UI-TARS-2B (GGUF, served by
+    # llama.cpp llama-server with its mmproj) is the pointing hand for
+    # pixel-accurate clicks. ISOLATION (user law + DeskDive
+    # motor/grounding/mod.rs:413 "No action enters the Brain tool
+    # protocol"): the island has its own module (platform/uitars.py), its
+    # own error type, its own config block, and exactly ONE brain-facing
+    # tool (uitars_click); a dead llama-server only disables that tool --
+    # it can never break the brain, the eyes, or the Dexter hands.
+    # Empty url = the island stays completely unregistered.
+    # The four RTX 2050 real-time techniques (T1-T4) live in
+    # platform/uitars.py; the defaults below are the technique constants:
+    # 960x540 frames (T2), ROI 400px (T3), 18 max tokens (T1).
+    uitars_url: str = "http://127.0.0.1:8080/v1"
+    uitars_model: str = "ui-tars-2b"          # llama-server --alias / model id
+    uitars_width: int = 960                   # T2: frame width sent to the VLA
+    uitars_height: int = 540                  # T2: frame height sent to the VLA
+    uitars_roi_px: int = 400                  # T3: cursor-centered crop box
+    uitars_max_tokens: int = 18               # T1: click(...) fits in ~10
+    uitars_timeout_s: float = 20.0            # one grounding call budget
 
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")

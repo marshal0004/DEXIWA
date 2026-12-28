@@ -249,16 +249,20 @@ class TestAgentLoop:
     def test_batched_tool_calls_one_round(self):
         # Fix 2: several independent tools in ONE reply all dispatch in that
         # same round — one generation for N actions, not N generations.
+        # (v12.4: volume_get/volume_set instead of battery_status — both go
+        # through the injected ctx.run, so the test is hermetic: containers
+        # have no /sys/class/power_supply and a failing tool would exercise
+        # the F5 dead-tool guard instead of the batching contract)
         batched = {"role": "assistant", "content": "", "tool_calls": [
-            {"function": {"name": "battery_status", "arguments": {}}},
             {"function": {"name": "volume_get", "arguments": {}}},
+            {"function": {"name": "volume_set", "arguments": {"percent": 50}}},
         ]}
         agent, fake, spoken = make_agent(
             [batched, {"role": "assistant", "content": "Done, boss."}]
         )
         agent.ctx.run = lambda cmd, stdin_text="": (0, "50%", "")
-        res = agent.handle("battery and volume please")
-        assert res["actions"] == ["battery_status", "volume_get"]  # both in round 1
+        res = agent.handle("volume check and set please")
+        assert res["actions"] == ["volume_get", "volume_set"]  # both in round 1
         assert len(fake.calls) == 2  # 1 tool round + 1 final reply, not 3 calls
         roles = [m["role"] for m in agent.history]
         assert roles == ["user", "assistant", "tool", "tool", "assistant"]

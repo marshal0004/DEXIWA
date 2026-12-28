@@ -29,6 +29,7 @@ try:
     from .screen import (
         BLANK_STDDEV,
         MSSScreen,
+        PortalScreen,
         WaylandScreen,
         downscale,
         is_blank,
@@ -37,6 +38,7 @@ try:
 except ImportError:  # pillow missing (voice-only install)
     BLANK_STDDEV = None  # type: ignore[assignment]
     MSSScreen = None  # type: ignore[assignment]
+    PortalScreen = None  # type: ignore[assignment]
     WaylandScreen = None  # type: ignore[assignment]
     downscale = None  # type: ignore[assignment]
     is_blank = None  # type: ignore[assignment]
@@ -70,6 +72,7 @@ __all__ = [
     "PynputActuator",
     "make_actuator",
     "MSSScreen",
+    "PortalScreen",
     "WaylandScreen",
     "is_blank",
     "downscale",
@@ -97,19 +100,26 @@ def actuator():
 def screen():
     """Lazy singleton for the screenshot capture; None when unusable.
 
-    Wayland session: the compositor tools (grim/gnome-screenshot/spectacle)
-    see native Wayland windows; mss would grab the XWayland root and go
-    black (live failure 2026-12-25: "the screen is completely blank").
-    X11 session: mss as before. WaylandScreen keeps the mss grab as its own
-    last resort and skips it when the frame is blank.
+    F1 (2026-12-28): GNOME Wayland prefers the PORTAL ScreenCast stream
+    (PortalScreen) -- grim needs wlr-screencopy no GNOME compositor has,
+    gnome-screenshot/spectacle are optional packages nobody installs, the
+    org.gnome.Shell.Screenshot D-Bus API is restricted on modern GNOME,
+    and mss grabs a blank XWayland root. The portal is the one route that
+    works everywhere on GNOME Wayland (the consent the user already
+    granted for input), and it shares the helper with the actuator and
+    the Dexter loop. Other Wayland compositors: the compositor tools
+    (grim on wlroots). X11 session: mss as before.
     """
     global _SCREEN
     if _SCREEN is _UNSET:
         try:
             if os.environ.get("WAYLAND_DISPLAY") and WaylandScreen is not None:
-                _SCREEN = WaylandScreen(
-                    mss_fallback=_new_mss_screen,
-                )
+                if PortalScreen is not None and portal_supported():
+                    _SCREEN = PortalScreen()
+                else:
+                    _SCREEN = WaylandScreen(
+                        mss_fallback=_new_mss_screen,
+                    )
             else:
                 _SCREEN = MSSScreen()
         except Exception:

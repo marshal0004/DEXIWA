@@ -299,6 +299,109 @@ def _cursor_position() -> tuple[int, int]:
     return round(x), round(y)
 
 
+def _default_portal():
+    """The shared portal singleton (portal_input.portal); None when the
+    GNOME portal is not supported on this box."""
+    try:
+        from .portal_input import portal
+    except ImportError:
+        return None
+    return portal()
+
+
+class PortalScreen:
+    """F1 (2026-12-28 live failure: "the cat is blind on your desktop" --
+    grim/gnome-screenshot/spectacle/mss ALL dead on GNOME Wayland):
+    the eyes on the xdg-desktop-portal ScreenCast stream.
+
+    The working capture existed all along -- PortalInputBackend.frame()
+    (portal_input.py:459) returns the newest BGRA frame from the SAME
+    portal session the hands use -- but only the Dexter VLA loop consumed
+    it; WaylandScreen and the screenshot tool never asked. Every reference
+    repo with a GNOME Wayland path captures through this exact route
+    (trycua/cua portal_screencast.rs + video.rs "latest-frame" cache;
+    DeskDive portal.rs Consumer; both opendives; opensky -- whose helper
+    is already vendored here as gnome_portal.py).
+
+    Donor glue:
+    - BGRA -> PIL: localdive perception/screen.py:286
+      ``Image.frombytes("RGB", size, bgra, "raw", "BGRX")`` (the helper
+      already strips row stride -- portal_input._read_stdout validates
+      ``nbytes == width * height * 4``).
+    - origin/scale: the monitor bounds from the portal are LOGICAL
+      compositor pixels, the frame is PHYSICAL, so
+      ``scale = frame_width / bounds_width`` and clicks mapped back
+      through Shot.place() land exactly (trycua Frame/pack_rows space
+      doctrine; opensky gnome-portal.py ``self.scaled``).
+    - blank guard: is_blank() still applies (a locked screen reads
+      near-constant -- MSSScreen/WaylandScreen contract).
+
+    Contract: identical to MSSScreen/WaylandScreen -- capture() returns
+    a Shot in the units of the mouse. One helper process, one consent,
+    one restore token, shared with the actuator and the Dexter loop
+    (portal() singleton); helper death is not fatal -- the next request
+    respawns it with the persisted token.
+    """
+
+    def __init__(self, portal_factory=None) -> None:
+        # injectable for tests: portal_factory() -> backend with
+        # .frame() -> (w, h, BGRA) and .bounds -> {x, y, width, height}
+        self._portal_factory = portal_factory or _default_portal
+        self._portal = None
+
+    def _backend(self):
+        if self._portal is None:
+            self._portal = self._portal_factory()
+        return self._portal
+
+    def capture(self, monitor: int | None = None) -> Shot:
+        backend = self._backend()
+        if backend is None:
+            raise RuntimeError(
+                "portal screen: no GNOME portal backend (not GNOME Wayland, "
+                "or python3-gi missing)"
+            )
+        w, h, bgra = backend.frame()
+        if len(bgra) != w * h * 4:
+            raise RuntimeError(
+                f"portal frame size mismatch: {len(bgra)} bytes for {w}x{h}"
+            )
+        # localdive mss donor (perception/screen.py:282-288): one-pass BGRX
+        image = Image.frombytes("RGB", (w, h), bgra, "raw", "BGRX")
+        if is_blank(image):
+            raise RuntimeError(
+                "portal frame is blank (locked screen or sleeping display)"
+            )
+        bounds = backend.bounds or {}
+        lw = int(bounds.get("width") or 0)
+        lh = int(bounds.get("height") or 0)
+        scale = (w / lw) if lw > 0 else 1.0
+        if lh > 0 and abs(scale - (h / lh)) > 0.01:
+            raise RuntimeError(
+                f"portal frame {w}x{h} does not match monitor {lw}x{lh}"
+            )
+        # the Shot contract (localdive MSSScreen._shot): origin is the
+        # monitor's desktop position in CAPTURED pixels -- place() divides
+        # (origin + share * size) by scale to land in mouse units
+        origin = (
+            round(int(bounds.get("x") or 0) * scale),
+            round(int(bounds.get("y") or 0) * scale),
+        )
+        return Shot(
+            image=image,
+            monitor=1,
+            origin=origin,
+            scale=scale,
+            display_scale=max(1.0, float(scale)),
+        )
+
+    def capture_at(self, place: tuple[int, int]) -> Shot:
+        return self.capture()
+
+    def monitor_at(self, place: tuple[int, int]) -> int | None:
+        return 1
+
+
 def _open_mss() -> Any:
     import mss
 

@@ -83,6 +83,16 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
     )
     register_system_tools(registry)
     register_shell_tools(registry)
+    # v12.4: the UI-TARS-2B VLA island -- registered ONLY when the
+    # llama-server answers the health probe, so a missing/down server
+    # costs the brain NOTHING (no schema, no error surface; the island
+    # law: it can never break another lane). Start llama-server BEFORE
+    # dexiwa to enable the pixel-accurate hand.
+    try:
+        from .tools.uitars_tools import register_uitars_tools
+        register_uitars_tools(registry, cfg)
+    except Exception as e:  # the cat must still boot without the island
+        print(f"[tools] UI-TARS island unavailable: {e}")
     memory = Memory(cfg.memory_path)
     tts = None  # piper invoked by the caller-provided speak pipeline
 
@@ -309,7 +319,47 @@ def run_check(cfg) -> int:
         print(f"[ok] actuator live via {name} (in-process input control)")
     scr = platform.screen() if platform is not None else None
     if scr is not None:
-        print(f"[ok] capture live via {type(scr).__name__} (in-process screenshots)")
+        # F4 (2026-12-28): a check that never exercises the real path is a
+        # green lie -- the v12.3 env check only CONSTRUCTED the screen
+        # class and printed "[ok] capture live via WaylandScreen" while
+        # every real capture was dead (grim: no wlr-screencopy on GNOME;
+        # gnome-screenshot/spectacle not installed; mss: blank XWayland
+        # root). DONOR: localdive tests/desktop/run.py -- verify the REAL
+        # effect, never the constructor. Capture ONE frame and prove it
+        # carries information.
+        try:
+            shot = scr.capture()
+            from .platform.screen import is_blank
+            if is_blank(shot.image):
+                print(f"[!!] capture via {type(scr).__name__} returned a "
+                      "BLANK frame (locked screen?)")
+                ok = False
+            else:
+                print(f"[ok] capture live via {type(scr).__name__} — a REAL "
+                      f"frame: {shot.image.width}x{shot.image.height}, "
+                      f"origin={shot.origin}, scale={shot.scale:.2f}")
+        except Exception as e:
+            print(f"[!!] capture FAILED via {type(scr).__name__}: {e}")
+            ok = False
+    else:
+        print("[!!] no capture backend available on this machine")
+        ok = False
+    # v12.4: the UI-TARS island -- report its state honestly too (a
+    # configured-but-dead llama-server is a warning, not a failure: the
+    # island unregisters itself and the cat keeps its other hands)
+    uitars_url = str(getattr(cfg, "uitars_url", "") or "").strip()
+    if uitars_url:
+        try:
+            from .platform.uitars import uitars_available
+            if uitars_available(uitars_url):
+                print(f"[ok] UI-TARS VLA island: llama-server answering at "
+                      f"{uitars_url}")
+            else:
+                print(f"[info] UI-TARS island OFF — llama-server not "
+                      f"answering at {uitars_url} (uitars_click stays "
+                      "unregistered; the other hands are unaffected)")
+        except Exception as e:
+            print(f"[info] UI-TARS island probe failed: {e}")
     print("== done ==")
     return 0 if ok else 1
 
