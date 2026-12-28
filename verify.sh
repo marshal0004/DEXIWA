@@ -375,6 +375,36 @@ else
     echo "     it never asks again (token persisted at $PORTAL_TOKEN)"
 fi
 
+echo "== 6c. the injection hop: a portal keypress lands in a REAL window (v14) =="
+# Gap 3 of the real-e2e list: 6b checked the TOKEN exists; nothing proved
+# a portal keypress actually lands in a real window. This probe does it,
+# localdive's tests/desktop doctrine: a real GTK window writes its true
+# state to a file (harness/injection_sink.py), the probe focuses it,
+# types a unique proof string through the PRODUCTION actuator path, runs
+# the v14 post-action settle loop (cua user_activity port) and reads the
+# sink's state back. Verdicts (v12.4.3 doctrine: a verdict line on stdout;
+# "crashed" means exactly nothing on stdout):
+#   ok ...           the hop is proven — typed text landed in the real window
+#   no-display / no-gtk / no-consent / not-gnome-wayland / no-actuator
+#                    honest skips for this box (not failures)
+#   no-sink / no-focus / no-reach   honest FAILURES with the diagnosis
+injection_probe=$(python3 harness/live_injection_probe.py 2>/dev/null)
+probe_rc=$?
+if [ -z "$injection_probe" ]; then
+    injection_probe="probe crashed (rc=$probe_rc, nothing on stdout — run: python3 harness/live_injection_probe.py)"
+fi
+case "$injection_probe" in
+    ok*)
+        echo "[ok] injection hop: $injection_probe" ;;
+    no-display*|no-gtk*|no-consent*|not-gnome-wayland*|no-actuator*)
+        echo "[..] injection hop probe skipped: $injection_probe" ;;
+    *)
+        echo "[!!] injection hop FAILED —"
+        echo "     $injection_probe"
+        echo "     full diagnostic: python3 harness/live_injection_probe.py"
+        fail ;;
+esac
+
 echo "== 6d. UI-TARS-2B VLA island: the llama-server hand (v12.4) =="
 # v12.4.2: the REAL effect check (F4 doctrine). The old probe asked for
 # "the blue square" on a uniform blue image -- any in-range answer passed.

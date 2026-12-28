@@ -466,6 +466,45 @@ class PortalInputBackend:
         """Whether the person just produced input (opensky Activity)."""
         return bool(self._request("pointer").get("active"))
 
+    # ---------- v14: cua user_activity adapter readings ----------
+
+    def activity(self) -> "user_activity.Activity":
+        """The PERSON's input state, our own injected events excluded.
+
+        cua's adapter contract (user_activity.rs docstring): "Events the
+        driver itself posts are not the user's; whether an adapter's
+        reading excludes them is the adapter's contract." opensky's
+        Activity marks only input later than our own as the person's, so
+        `input`/`motion` below are the person's, never ours.
+        """
+        from . import user_activity
+
+        reply = self._request("pointer")
+        return user_activity.Activity(
+            button_held=False,  # Wayland reports no held-button state; cua's
+            # macOS adapter reads it, ours honestly cannot. A held button
+            # still shows up as fresh `input` for as long as it is down.
+            since_last_input=reply.get("input"),
+            since_pointer_motion=reply.get("motion"),
+        )
+
+    def screen_activity(self) -> "user_activity.Activity":
+        """The shared monitor's churn: seconds since the screen changed.
+
+        GNOME only sends a frame when something changed, so this reading
+        is busy exactly while window animations, popups mapping, caret
+        blinks, or the person's own use keep the screen moving — the race
+        the post-action settle loop (settle.py) exists to not lose.
+        """
+        from . import user_activity
+
+        reply = self._request("pointer")
+        return user_activity.Activity(
+            button_held=False,
+            since_last_input=reply.get("screen"),
+            since_pointer_motion=None,
+        )
+
 
 def _button(button: str) -> str:
     normalized = str(button).lower()

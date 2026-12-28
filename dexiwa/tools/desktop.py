@@ -66,6 +66,24 @@ def _platform():
     return platform
 
 
+def _settle():
+    """The post-action settle loop (v14, cua user_activity port).
+
+    Gap A of the real-e2e list: "no post-action settle loop — multi-step
+    clicks race window animations." Every mutating verb tool runs this
+    after its action: wait_until_idle on the shared monitor's churn with
+    cua's shipped policy (3s quiet, 150ms re-read, 8s bound). Never
+    raises; a box without a live portal reading reads idle, and
+    DEXIWA_SETTLE=off turns it into {"settle": "off"}. See
+    dexiwa/platform/settle.py and dexiwa/platform/user_activity.py.
+    """
+    try:
+        from ..platform.settle import settle_after_action
+        return settle_after_action()
+    except Exception:
+        return {"settle": "off"}
+
+
 # Common spoken names -> actual .desktop stems / binaries (extend freely).
 APP_ALIASES = {
     "chrome": "chromium",
@@ -193,13 +211,19 @@ def open_app(ctx: ToolContext, args: dict) -> dict:
         res = spawn(argv)
         if not res.get("ok"):
             return {"ok": False, "error": f"launch failed: {res.get('error', 'spawn failed')}"}
-        return {"ok": True, "app": plan["via"], "pid": res.get("pid"),
-                "command": " ".join(argv)[:120]}
+        out = {"ok": True, "app": plan["via"], "pid": res.get("pid"),
+               "command": " ".join(argv)[:120]}
+        # v14: the app window is mapping and animating now — the settle loop
+        # waits the churn out (the "open then click" race, gap A).
+        out.update(_settle())
+        return out
     # injected-fake fallback (tests, headless harnesses): blocking run
     code, out, err = ctx.run(argv[:1] + argv[1:])
     if code != 0:
         return {"ok": False, "error": f"launch failed ({code}): {err.strip()[:200]}"}
-    return {"ok": True, "app": plan["via"], "command": " ".join(argv)[:120]}
+    result = {"ok": True, "app": plan["via"], "command": " ".join(argv)[:120]}
+    result.update(_settle())
+    return result
 
 
 def open_url(ctx: ToolContext, args: dict) -> dict:
@@ -233,7 +257,9 @@ def open_url(ctx: ToolContext, args: dict) -> dict:
         res = spawn(argv)
         if not res.get("ok"):
             return {"ok": False, "error": f"open failed: {res.get('error', 'spawn failed')}"}
-        return {"ok": True, "url": url, "browser": via, "pid": res.get("pid")}
+        out = {"ok": True, "url": url, "browser": via, "pid": res.get("pid")}
+        out.update(_settle())  # v14: the tab/animation churn settles
+        return out
     code, out, err = ctx.run(argv)
     if code != 0:
         return {"ok": False, "error": f"open failed: {err.strip()[:120]}"}
@@ -249,7 +275,9 @@ def click(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.click(args["x"], args["y"], button=button)
-            return {"ok": True, "x": args["x"], "y": args["y"], "button": button, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out = {"ok": True, "x": args["x"], "y": args["y"], "button": button, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out.update(_settle())
+            return out
         except Exception as e:
             return {"ok": False, "error": f"click failed: {e}"}
     xd_button = XD_RIGHT if button == "right" else XD_LEFT
@@ -259,7 +287,9 @@ def click(ctx: ToolContext, args: dict) -> dict:
     code, out, err = ctx.run(_click_cmd(ctx, xd_button))
     if code != 0:
         return {"ok": False, "error": f"click failed: {err.strip()[:120]}"}
-    return {"ok": True, "x": args["x"], "y": args["y"], "button": args.get("button", "left")}
+    result = {"ok": True, "x": args["x"], "y": args["y"], "button": args.get("button", "left")}
+    result.update(_settle())
+    return result
 
 
 def double_click(ctx: ToolContext, args: dict) -> dict:
@@ -268,7 +298,9 @@ def double_click(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.double_click(args["x"], args["y"])
-            return {"ok": True, "x": args["x"], "y": args["y"], "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out = {"ok": True, "x": args["x"], "y": args["y"], "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out.update(_settle())
+            return out
         except Exception as e:
             return {"ok": False, "error": f"double click failed: {e}"}
     pos = {"x": args["x"], "y": args["y"]}
@@ -278,7 +310,9 @@ def double_click(ctx: ToolContext, args: dict) -> dict:
     code, out, err = ctx.run(_click_cmd(ctx, XD_LEFT))
     if code != 0:
         return {"ok": False, "error": f"second click failed: {err.strip()[:120]}"}
-    return {"ok": True, "x": args["x"], "y": args["y"]}
+    result = {"ok": True, "x": args["x"], "y": args["y"]}
+    result.update(_settle())  # v14 (the first click's settle is inside click())
+    return result
 
 
 def drag(ctx: ToolContext, args: dict) -> dict:
@@ -289,8 +323,10 @@ def drag(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.drag((args["x1"], args["y1"]), (args["x2"], args["y2"]))
-            return {"ok": True, "from": [args["x1"], args["y1"]],
+            out = {"ok": True, "from": [args["x1"], args["y1"]],
                     "to": [args["x2"], args["y2"]], "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out.update(_settle())
+            return out
         except Exception as e:
             return {"ok": False, "error": f"drag failed: {e}"}
     return {"ok": False, "error": "drag needs the XTEST platform layer (X11 required)"}
@@ -311,7 +347,9 @@ def type_text(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.type_text(text)
-            return {"ok": True, "typed_chars": len(text), "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out = {"ok": True, "typed_chars": len(text), "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out.update(_settle())
+            return out
         except Exception as e:
             return {"ok": False, "error": f"type failed: {e}"}
     if ctx.backend == "wayland":
@@ -320,11 +358,15 @@ def type_text(ctx: ToolContext, args: dict) -> dict:
         # errors honestly when neither works.
         code, out, err = ctx.run(["ydotool", "type", text])
         if code == 0:
-            return {"ok": True, "typed_chars": len(text), "via": "ydotool"}
+            result = {"ok": True, "typed_chars": len(text), "via": "ydotool"}
+            result.update(_settle())
+            return result
         if _which("wtype"):
             code, out, err = ctx.run(["wtype", "--", text])
             if code == 0:
-                return {"ok": True, "typed_chars": len(text), "via": "wtype"}
+                result = {"ok": True, "typed_chars": len(text), "via": "wtype"}
+                result.update(_settle())
+                return result
         return {
             "ok": False,
             "error": f"typing failed on Wayland: {err.strip()[:120]}. "
@@ -335,7 +377,9 @@ def type_text(ctx: ToolContext, args: dict) -> dict:
     code, out, err = ctx.run(cmd)
     if code != 0:
         return {"ok": False, "error": f"type failed: {err.strip()[:120]}"}
-    return {"ok": True, "typed_chars": len(text)}
+    result = {"ok": True, "typed_chars": len(text)}
+    result.update(_settle())
+    return result
 
 
 # Linux kernel input-event-codes.h (the same source the verified ydotool
@@ -385,7 +429,9 @@ def press_key(ctx: ToolContext, args: dict) -> dict:
             # localdive _names: "ctrl+l", "alt f4" and ["ctrl","shift","t"]
             # all normalize through KEY_NAMES before XTEST.
             act.press_keys([combo])
-            return {"ok": True, "combo": combo, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out = {"ok": True, "combo": combo, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out.update(_settle())
+            return out
         except Exception as e:
             return {"ok": False, "error": f"key combo failed: {e}"}
     if ctx.backend == "wayland":
@@ -431,7 +477,9 @@ def scroll(ctx: ToolContext, args: dict) -> dict:
     if act is not None:
         try:
             act.scroll(direction, abs(amount))
-            return {"ok": True, "scrolled": abs(amount), "direction": direction, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out = {"ok": True, "scrolled": abs(amount), "direction": direction, "via": getattr(getattr(act, "backend", None), "name", "xtest")}
+            out.update(_settle())
+            return out
         except Exception as e:
             return {"ok": False, "error": f"scroll failed: {e}"}
     if ctx.backend == "wayland":
@@ -440,9 +488,11 @@ def scroll(ctx: ToolContext, args: dict) -> dict:
             code, out, err = ctx.run(
                 ["wlrctl", "mouse", "scroll", str(notches)])
             if code == 0:
-                return {"ok": True, "scrolled": abs(notches),
-                        "direction": "down" if notches > 0 else "up",
-                        "via": "wlrctl"}
+                result = {"ok": True, "scrolled": abs(notches),
+                          "direction": "down" if notches > 0 else "up",
+                          "via": "wlrctl"}
+                result.update(_settle())
+                return result
         return {
             "ok": False,
             "error": "scroll_unsupported_on_wayland: install wlrctl "
@@ -455,7 +505,9 @@ def scroll(ctx: ToolContext, args: dict) -> dict:
         code, out, err = ctx.run(["xdotool", "click", button])
         if code != 0:
             return {"ok": False, "error": f"scroll failed: {err.strip()[:120]}"}
-    return {"ok": True, "scrolled": repeats, "direction": "down" if amount > 0 else "up"}
+    result = {"ok": True, "scrolled": repeats, "direction": "down" if amount > 0 else "up"}
+    result.update(_settle())
+    return result
 
 
 # ---- screenshots: mss in-process first, then one proven method per backend ----
@@ -636,13 +688,17 @@ def activate_window(ctx: ToolContext, args: dict) -> dict:
     if wins is not None and w is not None:
         try:
             ok = wins.activate(w)
-            return {"ok": bool(ok), "activated": args["title"], "via": "ewmh"}
+            out = {"ok": bool(ok), "activated": args["title"], "via": "ewmh"}
+            out.update(_settle())  # v14: window raise animates; settle it
+            return out
         except Exception as e:
             return {"ok": False, "error": f"activate failed: {e}"}
     code, out, err = ctx.run(["wmctrl", "-a", args["title"]])
     if code != 0:
         return {"ok": False, "error": f"activate failed: {err.strip()[:120]}"}
-    return {"ok": True, "activated": args["title"]}
+    result = {"ok": True, "activated": args["title"]}
+    result.update(_settle())
+    return result
 
 
 def close_window(ctx: ToolContext, args: dict) -> dict:
@@ -708,8 +764,10 @@ def look_and_click(ctx: ToolContext, args: dict) -> dict:
         act.click(point.x, point.y)
     except Exception as e:
         return {"ok": False, "error": f"click failed after finding it: {e}"}
-    return {"ok": True, "clicked": [point.x, point.y], "target": target,
-            "box": list(point.box) if point.box else None, "via": "grounding+xtest"}
+    out = {"ok": True, "clicked": [point.x, point.y], "target": target,
+           "box": list(point.box) if point.box else None, "via": "grounding+xtest"}
+    out.update(_settle())  # v14: the click's effect (menu, page) animates
+    return out
 
 
 # ---- legacy helpers used by the subprocess fallbacks (kept verbatim) ----

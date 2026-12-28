@@ -608,11 +608,30 @@ class Desktop:
     def pointer(self, _message):
         now = time.monotonic()
         point = self.cursor or self.origin
-        return {
+        # v14 (cua user_activity adapter contract: "Events the driver itself
+        # posts are not the user's; whether an adapter's reading excludes
+        # them is the adapter's contract"). opensky's Activity already draws
+        # that line: `touched` is only moved by input LATER than our own
+        # `sent`, `moved` only by pointer positions our own move did not
+        # cause, and `observed` is the arrival time of the newest shared
+        # frame — GNOME only sends one when the screen changed. So:
+        #   input  = seconds since the PERSON last used mouse or keyboard
+        #   motion = seconds since the PERSON last moved the pointer
+        #   screen = seconds since the shared monitor last changed
+        #            (animations, focus flips, anything drawn — the churn
+        #            the post-action settle loop in settle.py waits out)
+        touched, moved = self.activity.touched, self.activity.moved
+        reply = {
             "x": round(point[0]),
             "y": round(point[1]),
             "active": self.activity.active(now),
         }
+        if touched > 0:
+            reply["input"] = now - touched
+        if moved > 0:
+            reply["motion"] = now - moved
+        reply["screen"] = now - self.observed
+        return reply
 
     def settle(self, message):
         # After a review, only discard input up to the approval itself.

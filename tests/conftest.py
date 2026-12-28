@@ -33,6 +33,15 @@ import pytest
 # run that explicitly chose a platform keeps its choice.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+# v14: the post-action settle loop ships ON for the real box, but the unit
+# suite would pay cua's settle sleep (>=150ms per verb tool call, no portal
+# reading on a test box) times hundreds of existing tool tests. Turn it off
+# for THIS process only; tests/test_user_activity.py exercises the loop for
+# real with injected probes and quick policies (cua's own test doctrine),
+# and harness/live_injection_probe.py runs it LIVE on the desktop. setdefault:
+# a run that explicitly chose keeps its choice.
+os.environ.setdefault("DEXIWA_SETTLE", "off")
+
 _APP: object = None  # module-level reference: the app must outlive tests
 
 

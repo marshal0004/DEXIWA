@@ -305,3 +305,37 @@ without any guesswork. The file is gitignored; delete it any time.
 - **"the island meter doesn't move"** — the VU meter only animates while
   the listening lane is live (your voice, mic on_level events). --no-mic
   sessions have no level events, so no meter; everything else still shows.
+
+## 13. v14 — the settle loop, the injection proof (real-e2e gap A)
+
+- **"every click/type/open feels ~3 s slower"** — that is the v14
+  post-action settle loop doing its job (trycua/cua `user_activity.rs`,
+  ported verbatim to `dexiwa/platform/user_activity.py`): after a verb
+  tool acts, the tool does not report success until the shared monitor
+  has been QUIET for 3 s (with the 150 ms re-read, bounded at 8 s) —
+  cua's exact numbers. The wait is the point: multi-step clicks used to
+  race window animations (open Firefox, click the hamburger menu → the
+  menu was still animating in; the click missed). With a playing video
+  or a person actively using the desktop the screen never goes quiet, so
+  the loop honestly reports `settle: busy` at the 8 s bound instead of
+  lying. Tool results now carry `"settle": "idle"|"busy", "settle_ms"`.
+  If you want the old fire-and-forget behavior back:
+  `DEXIWA_SETTLE=off dexiwa` (or the same env var in the unit tests).
+- **"verify 6c says no-consent / no-focus / no-reach"** — 6c is new: the
+  injection-hop proof. A REAL GTK window (`harness/injection_sink.py`,
+  the localdive practice-app doctrine: it writes its true state to a
+  file after every event) gets focused, the cat types a unique proof
+  string through the PRODUCTION portal actuator, runs the settle loop
+  live, and reads the sink's state back. `no-consent`: run dexiwa once,
+  Allow the one-time dialog, re-verify. `no-focus`: the window never got
+  keyboard focus and the AT-SPI fallback couldn't click the entry (see
+  §12's accessibility setup). `no-reach`: injection went through but the
+  window received nothing — that one is real, report it.
+- **"the mouse still feels like it fights me while I type"** — the
+  settle loop's churn reading already treats a person's activity as busy
+  (the shared screen changes when you use it). The pre-action user-idle
+  guard (cua's original use, `dexiwa/platform/settle.py::await_user_idle`)
+  is ported and unit-tested for the island's future background actions,
+  but is deliberately NOT wired into foreground verb tools: your voice
+  command IS your hand, and the cat must not wait 3 s for you to stop
+  typing before obeying "click there".

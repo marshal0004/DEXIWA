@@ -74,8 +74,17 @@ def _make_uitars_click(hand: UITarsHand):
         except UITarsError as exc:
             return {"ok": False, "error": f"uitars: {exc}"}
         # the island contract: only clean coordinates leave the island
-        return {"ok": True, "clicked": [point.x, point.y], "target": target,
-                "via": "uitars"}
+        out = {"ok": True, "clicked": [point.x, point.y], "target": target,
+               "via": "uitars"}
+        # v14: the post-action settle loop (cua user_activity port) — the
+        # clicked thing (menu, page, dialog) animates in after the click.
+        # Never raises; the island contract keeps its one-line surface.
+        try:
+            from ..platform.settle import settle_after_action
+            out.update(settle_after_action())
+        except Exception:
+            out.update({"settle": "off"})
+        return out
 
     return uitars_click
 
