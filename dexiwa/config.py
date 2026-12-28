@@ -149,13 +149,16 @@ class Config:
     # The four RTX 2050 real-time techniques (T1-T4) live in
     # platform/uitars.py; the defaults below are the technique constants:
     # 1344x756 frames (T2), ROI 952px (T3), 18 max tokens (T1).
-    # v12.4.1 (llama.cpp #16842): Qwen-VL grounding needs >= 1024 image
-    # tokens, and the llama-server must NOT resize what we send (the
-    # parser assumes the model answers in the image we sent). Start the
-    # server with --image-min-tokens 1024 --image-max-tokens 1536 and
-    # mirror those two numbers in uitars_min/max_image_tokens below: the
-    # no-resize pixel window is derived from them (tokens * 784 px) and
-    # _fit() keeps every frame inside it.
+    # v12.4.1/v12.4.2 (llama.cpp #16842): Qwen-VL grounding needs
+    # >= 1024 image tokens -- start the server with
+    # --image-min-tokens 1024 --image-max-tokens 1536 and mirror those
+    # two numbers in uitars_min/max_image_tokens below: the no-resize
+    # pixel window is derived from them (tokens * 784 px), _fit() keeps
+    # every frame inside it, and a server that resizes anyway is
+    # DETECTED (timings.prompt_n) and reported once. Coordinates: the
+    # model answers on the 0-1000 grid (live-proven 2026-12-28); values
+    # over 1000 are read as pixels of the sent frame
+    # (bytedance README_coordinates.md).
     uitars_url: str = "http://127.0.0.1:8080/v1"
     uitars_model: str = "ui-tars-2b"          # llama-server --alias / model id
     uitars_width: int = 1344                  # T2: frame pixel budget width (28|48)

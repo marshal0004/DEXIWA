@@ -145,7 +145,36 @@ def test_wayland_screen_skips_a_blank_mss_fallback():
         screen.capture()
 
 
-def test_platform_screen_prefers_wayland_when_display_is_set(monkeypatch):
+def test_platform_screen_prefers_the_portal_on_wayland(monkeypatch):
+    """v12.4.2 hermetic rewrite of the env-leaky v6 test. The old test
+    monkeypatched WaylandScreen but left the REAL portal_supported() in
+    place: on the 2026-12-28 GNOME live box portal_supported() is True,
+    screen() built PortalScreen, and the isinstance(WaylandScreen) assert
+    FAILED -- the same test passed headless only because portal_supported()
+    was False there. The F1 law under test: on Wayland the PORTAL
+    ScreenCast stream wins whenever the portal is supported."""
+    monkeypatch.setattr(screen_mod.os, "environ", {"WAYLAND_DISPLAY": "wayland-0"})
+
+    class _FakePortalScreen:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    def _must_not_build(*args, **kwargs):
+        raise AssertionError("WaylandScreen must not be built when the portal is up")
+
+    import dexiwa.platform as pf
+
+    monkeypatch.setattr(pf, "PortalScreen", _FakePortalScreen)
+    monkeypatch.setattr(pf, "portal_supported", lambda: True)
+    monkeypatch.setattr(pf, "WaylandScreen", _must_not_build)
+    monkeypatch.setattr(pf, "_SCREEN", pf._UNSET)
+    got = pf.screen()
+    assert isinstance(got, _FakePortalScreen)
+
+
+def test_platform_screen_falls_back_to_wayland_tools_without_a_portal(monkeypatch):
+    """The rest of the v6 law, kept hermetic: no portal -> the compositor
+    tool cascade (WaylandScreen) with the mss fallback wired in."""
     monkeypatch.setattr(screen_mod.os, "environ", {"WAYLAND_DISPLAY": "wayland-0"})
     made = {}
 
@@ -155,12 +184,29 @@ def test_platform_screen_prefers_wayland_when_display_is_set(monkeypatch):
 
     import dexiwa.platform as pf
 
+    monkeypatch.setattr(pf, "portal_supported", lambda: False)
     monkeypatch.setattr(pf, "WaylandScreen", _FakeWaylandScreen)
     monkeypatch.setattr(pf, "_SCREEN", pf._UNSET)
     got = pf.screen()
     assert isinstance(got, _FakeWaylandScreen)
     assert made["fallback"] is pf._new_mss_screen
-    monkeypatch.setattr(pf, "_SCREEN", pf._UNSET)  # reset the singleton
+
+
+def test_platform_screen_is_none_when_the_portal_dies_at_birth(monkeypatch):
+    """A portal that raises during construction must not crash screen();
+    eyes=None is the contract (callers fall back), never an exception."""
+    monkeypatch.setattr(screen_mod.os, "environ", {"WAYLAND_DISPLAY": "wayland-0"})
+
+    class _BrokenPortalScreen:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("portal exploded")
+
+    import dexiwa.platform as pf
+
+    monkeypatch.setattr(pf, "PortalScreen", _BrokenPortalScreen)
+    monkeypatch.setattr(pf, "portal_supported", lambda: True)
+    monkeypatch.setattr(pf, "_SCREEN", pf._UNSET)
+    assert pf.screen() is None
 
 
 def test_platform_screen_keeps_mss_on_x11(monkeypatch):

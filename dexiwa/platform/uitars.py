@@ -28,17 +28,24 @@ T2 Downscale + the no-resize window. Frames are resized (LANCZOS,
    1296 image tokens) and (b) the llama-server's no-resize pixel
    window. WHY (v12.4.1, llama.cpp issue #16842): Qwen-VL models need
    >= 1024 image tokens for grounding accuracy -- llama-server warns
-   about this at startup -- and UI-TARS answers in pixels of the image
-   AFTER ITS OWN smart_resize preprocessing (bytedance
-   README_coordinates.md: abs = model_output / resized_dim * dim), so
-   parse_uitars (localdive donor, verbatim) divides by the smart_resize
-   dims of the image WE SENT. That arithmetic is only exact when the
-   server does NOT resize our image: start llama-server with
-   --image-min-tokens 1024 --image-max-tokens 1536, which pins its
-   window to [802816, 1204224] px (one image token = 28x28 px; see
-   mtmd-model.h set_limit_image_tokens), and _fit() below keeps every
-   frame inside it -- the rescale to desktop pixels stays arithmetic
-   inside place(), never a second model call.
+   about this at startup. v12.4.2 COORDINATE LAW (live-proven
+   2026-12-28: the served model answered y=912 on a 756-px-tall frame
+   -- impossible as a pixel, exact on the grid): UI-TARS-2B-SFT
+   answers RELATIVE coordinates on a 0-1000 grid (UI-TARS paper
+   2501.12326 "outputting relative coordinates normalized to the
+   dimensions of the screen"; NOCA coordinate_scale=1000 for the
+   qwen family; grounding.point_from runs the same cascade for the
+   deixis path). Values > 1000 are UI-TARS-1.5-style absolute pixels
+   of the smart-resized image (bytedance README_coordinates.md:
+   model_output / resized_dim), which divide by the dims of the image
+   WE SENT -- exact only when the server does not resize it: start
+   llama-server with --image-min-tokens 1024 --image-max-tokens 1536,
+   which pins its window to [802816, 1204224] px (one image token =
+   28x28 px; see mtmd-model.h set_limit_image_tokens), and _fit()
+   below keeps every frame inside it -- the rescale to desktop pixels
+   stays arithmetic inside place(), never a second model call. A
+   server that shrinks frames anyway is DETECTED (its reply carries
+   timings.prompt_n) and reported once with the fix.
 
 T3 ROI cropping (the Dexter trick). Follow-up commands ("click the
    button right next to it") crop a uitars_roi_px box (default 952 --
@@ -73,7 +80,9 @@ from ..platform.interfaces import Point, Shot
 
 #: UI-TARS preprocessing constants (localdive uitars.py:22-26, verbatim --
 #: the model was trained on images snapped to a 28-px grid between these
-#: pixel budgets; parse_uitars MUST divide by exactly these dims).
+#: pixel budgets; parse_uitars divides by these dims only for answers
+#: OVER 1000 (the absolute-pixel spelling) -- grid answers are
+#: dimension-free, and decimals <= 1 are plain fractions).
 IMAGE_FACTOR = 28
 MIN_PIXELS = 100 * 28 * 28
 MAX_PIXELS = 16384 * 28 * 28
@@ -153,12 +162,21 @@ def smart_resize(
 
 
 def parse_uitars(text: str, shot: Shot, model_size: tuple[int, int]) -> Point:
-    """(localdive uitars.py:55-62, VERBATIM except the Action: backstop).
+    """The UI-TARS answer reader (localdive uitars.py:55-62 donor + the
+    v12.4.2 coordinate cascade).
 
-    UI-TARS answers in pixels of the image AFTER ITS OWN resizing:
-    divide by the smart_resize dims, then place() maps the shares back
-    through {origin, scale} to desktop pixels. A refusal, an out-of-range
-    or missing position is Point.found=False with the model's text in
+    UI-TARS-2B-SFT is Qwen2-VL: its answers are RELATIVE coordinates
+    on a 0-1000 grid (UI-TARS paper 2501.12326; NOCA
+    coordinate_scale=1000 for the qwen family; grounding.point_from
+    runs the same cascade for the deixis path). LIVE 2026-12-28 proof:
+    the model answered click(start_box='(316,912)') -- stop-trimmed --
+    on a 756-px-tall frame: impossible as a pixel of the sent image,
+    exact on the grid (the v12.4.1 pixel-only parser rejected it and
+    the hand reported "no position"). Values > 1000 are
+    UI-TARS-1.5-style absolute pixels of the smart-resized image
+    (bytedance README_coordinates.md: model_output / resized_dim);
+    decimals <= 1 are plain fractions. A refusal, an out-of-range or
+    missing position is Point.found=False with the model's text in
     the note -- never an exception.
     """
     # glue backstop: even with T1 the model can prepend one Thought line;
@@ -168,9 +186,19 @@ def parse_uitars(text: str, shot: Shot, model_size: tuple[int, int]) -> Point:
     if "Action:" in text:
         text = text.rsplit("Action:", 1)[1]
     values = read_answer(text)
-    height, width = smart_resize(model_size[1], model_size[0])
-    shares = [value / (height if index % 2 else width) for index, value in enumerate(values or [])]
-    if not shares or min(shares) < 0 or max(shares) > 1:
+    if values is None or not values or min(values) < 0:
+        shown = " ".join(text.split())[:120] or "nothing"
+        return Point(*shot.origin, found=False,
+                     note=f"The vision model gave no position: {shown}")
+    if max(values) <= 1 and any(value % 1 for value in values):
+        unit = (1.0, 1.0)          # plain fractions (defensive)
+    elif max(values) <= 1000:
+        unit = (1000.0, 1000.0)    # the UI-TARS-2B grid (live-proven)
+    else:
+        height, width = smart_resize(model_size[1], model_size[0])
+        unit = (float(width), float(height))  # 1.5-style absolute px
+    shares = [value / unit[index % 2] for index, value in enumerate(values)]
+    if max(shares) > 1:
         shown = " ".join(text.split())[:120] or "nothing"
         return Point(*shot.origin, found=False,
                      note=f"The vision model gave no position: {shown}")
@@ -323,10 +351,11 @@ class UITarsHand:
         # the no-resize window: mirrors the llama-server flags
         # --image-min-tokens / --image-max-tokens (v12.4.1; see the module
         # docstring). min wins if the values are crossed.
-        mn = max(1, int(min_image_tokens))
-        mx = max(mn, int(max_image_tokens))
-        self.min_window_px = mn * IMAGE_TOKEN_PX
-        self.max_window_px = mx * IMAGE_TOKEN_PX
+        self.min_image_tokens = max(1, int(min_image_tokens))
+        self.max_image_tokens = max(self.min_image_tokens, int(max_image_tokens))
+        self.min_window_px = self.min_image_tokens * IMAGE_TOKEN_PX
+        self.max_window_px = self.max_image_tokens * IMAGE_TOKEN_PX
+        self._clip_warning_shown = False
         self._frame_source = frame_source
         self._hands = hands
         self._http = http or (lambda body: _http_post_json(
@@ -399,7 +428,37 @@ class UITarsHand:
 
     # ---------- the ask (T1 lives in the request body) ----------
 
-    def _ask(self, shot: Shot, target: str) -> Point:
+    def expected_image_tokens(self, shot: Shot) -> int:
+        """The 28-grid image-token count of the frame as we send it
+        (what a llama-server inside our no-resize window will encode)."""
+        return self._window_px(shot.image.size) // IMAGE_TOKEN_PX
+
+    def _warn_if_server_shrank_the_frame(self, data: dict, shot: Shot) -> None:
+        """v12.4.2: llama-server reports timings.prompt_n on every reply.
+        Below the frame's own image tokens, the server is RESIZING frames
+        down (its --image-max-tokens sits under our window) -- llama.cpp
+        #16842 token starvation and blurry grounding. Said ONCE per hand,
+        with the fix."""
+        if self._clip_warning_shown:
+            return
+        prompt_n = (data.get("timings") or {}).get("prompt_n")
+        if not isinstance(prompt_n, (int, float)) or isinstance(prompt_n, bool):
+            return
+        expected = self.expected_image_tokens(shot)
+        if prompt_n >= expected - 32:
+            return
+        self._clip_warning_shown = True
+        print(
+            f"[uitars] llama-server used {int(prompt_n)} prompt tokens for a "
+            f"frame carrying ~{expected} image tokens -- it is RESIZING "
+            f"frames down (llama.cpp #16842: Qwen-VL grounding needs "
+            f">= 1024 image tokens). Restart it with --image-min-tokens "
+            f"{self.min_image_tokens} --image-max-tokens "
+            f"{self.max_image_tokens} to match the no-resize window."
+        )
+
+    def _request(self, shot: Shot, target: str) -> tuple[str, dict]:
+        """One model round-trip -> (raw action text, server reply)."""
         body = {
             "model": self.model,
             "messages": [
@@ -433,6 +492,11 @@ class UITarsHand:
             raise UITarsError("llama-server reply had no message content") from None
         if not text.strip():
             raise UITarsError("llama-server replied with an empty action")
+        self._warn_if_server_shrank_the_frame(data, shot)
+        return text, data
+
+    def _ask(self, shot: Shot, target: str) -> Point:
+        text, _ = self._request(shot, target)
         return parse_uitars(text, shot, shot.image.size)
 
     # ---------- the public surface (used by tools/uitars_tools) ----------

@@ -10,6 +10,10 @@ Every fix pins the donor contract it transplanted:
   tool is never re-fed to the model until max rounds.
 - UI-TARS island: T1-T4 (localdive uitars.py donors verbatim; DeskDive
   glide constants; the isolation law).
+- v12.4.2: the 0-1000 coordinate cascade (live-proven 2026-12-28 -- the
+  served model answered y=912 on a 756-px frame, impossible as a pixel),
+  the timings.prompt_n clip warning, and hermetic portal-selection
+  tests (the stale v6 test only passed headless by accident).
 """
 
 import time
@@ -431,27 +435,59 @@ class TestParseUITars:
         return Shot(Image.new("RGB", (2000, 1000)), 2, (1920, 0), 1.0)
 
     def test_start_box_spelling(self):
-        point = parse_uitars("Action: click(start_box='(504,252)')",
+        # v12.4.2: the CENTER of any frame is (500, 500) on the 0-1000
+        # grid -> the desktop center (2920, 500) of the pinned geometry
+        point = parse_uitars("Action: click(start_box='(500,500)')",
                              self._shot(), (1000, 500))
         assert (point.x, point.y) == (2920, 500)
 
     def test_point_tag_spelling(self):
-        point = parse_uitars("Action: click(point='<point>504 252</point>')",
+        point = parse_uitars("Action: click(point='<point>500 500</point>')",
                              self._shot(), (1000, 500))
         assert (point.x, point.y) == (2920, 500)
 
     def test_thought_line_is_stripped(self):
         # T1 backstop: even if a Thought sneaks in, the LAST Action: wins
         point = parse_uitars(
-            "Thought: The box is centered.\nAction: click(start_box='(504,252)')",
+            "Thought: The box is centered.\nAction: click(start_box='(500,500)')",
             self._shot(), (1000, 500))
         assert (point.x, point.y) == (2920, 500)
 
     def test_stop_token_truncated_output_still_parses(self):
-        # T1: the server stops at ')' -- the coordinate is still readable
-        point = parse_uitars("Action: click(start_box='(504,252)",
+        # T1: the server stops at the trailing '\') -- the tuple's own
+        # closer survives, so the coordinate is still readable
+        point = parse_uitars("Action: click(start_box='(500,500)",
                              self._shot(), (1000, 500))
         assert (point.x, point.y) == (2920, 500)
+
+    def test_the_live_2026_12_28_answer_parses_on_the_1000_grid(self):
+        # THE live failure: the served model answered
+        # click(start_box='(316,912) -- stop-trimmed, no Action: -- on a
+        # 1344x756 frame (scale 0.7 of a 1920x1080 desktop). y=912 is
+        # impossible as a pixel of a 756-px image, so the v12.4.1
+        # pixel-only parser rejected it ("gave no position"). On the
+        # 0-1000 grid it is the desktop point (607, 985).
+        point = parse_uitars("click(start_box='(316,912)",
+                             Shot(Image.new("RGB", (1344, 756)), 1, (0, 0), 0.7),
+                             (1344, 756))
+        assert point.found is True
+        assert (point.x, point.y) == (607, 985)
+
+    def test_values_over_1000_are_absolute_pixels_of_the_sent_frame(self):
+        # the UI-TARS-1.5 spelling (bytedance README_coordinates.md):
+        # pixels of the smart-resized image we sent -- 1344x756 is
+        # already on the 28-grid, so (1200, 600) is (0.893, 0.794) of it
+        point = parse_uitars("Action: click(start_box='(1200,600)')",
+                             Shot(Image.new("RGB", (1344, 756)), 1, (0, 0), 0.7),
+                             (1344, 756))
+        assert point.found is True
+        assert (point.x, point.y) == (1714, 857)
+
+    def test_decimal_fractions_are_shares(self):
+        point = parse_uitars("Action: click(start_box='(0.5, 0.5)')",
+                             Shot(Image.new("RGB", (800, 600)), 1, (0, 0), 1.0),
+                             (800, 600))
+        assert (point.x, point.y) == (400, 300)
 
     def test_no_position_is_found_false(self):
         point = parse_uitars("Action: wait()", self._shot(), (1000, 500))
@@ -609,12 +645,12 @@ def _frame(w=1920, h=1080):
 
 class TestUITarsHand:
     def test_locate_full_screen_t2_rescale(self):
-        # T2 (v12.4.1): the 1920x1080 frame lands EXACTLY on the 1344x756
+        # T2 (v12.4.2): the 1920x1080 frame lands EXACTLY on the 1344x756
         # fit (1296 image tokens, inside the no-resize window); the model
-        # answers in the 28-grid space of what we sent (1344x756 is already
-        # on the grid), and the answer maps back to the 1920x1080 desktop
+        # answers the center on the 0-1000 grid ((500,500) for ANY frame
+        # size), and the answer maps back to the 1920x1080 desktop
         # through the Shot contract
-        http, bodies = _fake_http("Action: click(start_box='(672,378)')")
+        http, bodies = _fake_http("Action: click(start_box='(500,500)')")
         frame = _frame()
         hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
         point = hand.locate("the center of the screen")
@@ -641,7 +677,7 @@ class TestUITarsHand:
 
         from PIL import Image as _Image
 
-        http, bodies = _fake_http("Action: click(start_box='(672,378)')")
+        http, bodies = _fake_http("Action: click(start_box='(500,500)')")
         hand = UITarsHand("http://x", frame_source=lambda: _frame(), http=http)
         hand.locate("the center")
         raw = bodies[0]["messages"][0]["content"][0]["image_url"]["url"]
@@ -656,8 +692,8 @@ class TestUITarsHand:
         # would displace every click on a 16:10 display. The center of a
         # 1920x1200 frame must map to desktop (960, 600), not (960, 540).
         frame = _frame(1920, 1200)
-        # the model answers the center of whatever 28-grid image it saw
-        http, bodies = _fake_http("Action: click(start_box='(644,392)')")
+        # the model answers the center on the 0-1000 grid -- size-free
+        http, bodies = _fake_http("Action: click(start_box='(500,500)')")
         hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
         point = hand.locate("the center")
         assert point.found, point.note
@@ -668,7 +704,7 @@ class TestUITarsHand:
         # (1372x756 on the 28-grid = 1037232 px): send it AS IS -- no
         # resize, no quality loss, still 1325 image tokens
         frame = _frame(1366, 768)
-        http, bodies = _fake_http("Action: click(start_box='(686,378)')")
+        http, bodies = _fake_http("Action: click(start_box='(500,500)')")
         hand = UITarsHand("http://x", frame_source=lambda: frame, http=http)
         point = hand.locate("the center")
         assert point.found, point.note
@@ -689,7 +725,7 @@ class TestUITarsHand:
         # the center cursor of a 1920x1080 frame and stays in-window.
         answers = iter([
             {"choices": [{"message": {"content": "Action: wait()"}}]},
-            {"choices": [{"message": {"content": "Action: click(start_box='(672,378)')"}}]},
+            {"choices": [{"message": {"content": "Action: click(start_box='(500,500)')"}}]},
         ])
         bodies = []
 
@@ -709,7 +745,7 @@ class TestUITarsHand:
         # v12.4.1: a custom roi_px whose crop falls outside the no-resize
         # window would be resized by the server (broken parser math) --
         # the island skips the crop and goes straight to the full screen
-        http, bodies = _fake_http("Action: click(start_box='(672,378)')")
+        http, bodies = _fake_http("Action: click(start_box='(500,500)')")
         frame = _frame()
         hand = UITarsHand("http://x", frame_source=lambda: frame, http=http,
                           roi_px=56)  # 56x56 = 3136 px, far below the window
@@ -718,7 +754,7 @@ class TestUITarsHand:
         assert len(bodies) == 1  # ONLY the full screen was sent
 
     def test_click_glides_then_presses(self):
-        http, _ = _fake_http("Action: click(start_box='(672,378)')")
+        http, _ = _fake_http("Action: click(start_box='(500,500)')")
         frame = _frame()
         hands = _RecordingHands(start=(0, 0))
         hand = UITarsHand("http://x", frame_source=lambda: frame,
@@ -737,6 +773,46 @@ class TestUITarsHand:
         hand = UITarsHand("http://x", frame_source=lambda: _frame(), http=boom)
         with pytest.raises(UITarsError, match="unreachable"):
             hand.locate("anything")
+
+
+class TestClipWarning:
+    """v12.4.2: llama-server's reply carries timings.prompt_n; when it is
+    below the frame's own image tokens the server is RESIZING frames down
+    (llama.cpp #16842 starvation). The hand says it ONCE, with the fix."""
+
+    def _hand(self, http):
+        return UITarsHand("http://x", frame_source=lambda: _frame(), http=http)
+
+    def test_warns_once_when_prompt_tokens_are_below_the_frame(self, capsys):
+        def http(body):
+            return {"choices": [{"message": {
+                        "content": "Action: click(start_box='(500,500)')"}}],
+                    "timings": {"prompt_n": 592}}  # 512 image + ~80 text
+
+        hand = self._hand(http)
+        assert hand.locate("the center").found
+        out = capsys.readouterr().out
+        assert "[uitars]" in out
+        assert "--image-min-tokens 1024" in out
+        hand.locate("the center again")
+        assert capsys.readouterr().out.count("[uitars]") == 0  # once only
+
+    def test_silent_when_the_server_passes_the_frame_through(self, capsys):
+        def http(body):
+            return {"choices": [{"message": {
+                        "content": "Action: click(start_box='(500,500)')"}}],
+                    "timings": {"prompt_n": 1376}}  # 1296 image + text
+
+        hand = self._hand(http)
+        assert hand.locate("the center").found
+        assert "[uitars]" not in capsys.readouterr().out
+
+    def test_silent_when_the_server_omits_timings(self, capsys):
+        http, _ = _fake_http("Action: click(start_box='(500,500)')")
+        hand = self._hand(http)
+        assert hand.locate("the center").found
+        assert "[uitars]" not in capsys.readouterr().out
+
 
 
 class TestIslandDoor:

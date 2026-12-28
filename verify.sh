@@ -351,62 +351,30 @@ else
 fi
 
 echo "== 6d. UI-TARS-2B VLA island: the llama-server hand (v12.4) =="
-# Sends a REAL grounding request (synthetic image + the System-1 prompt)
-# and requires a parseable Action with in-range coordinates. A stopped
-# server is a warning (the island unregisters itself; zero error surface),
-# a running server that answers garbage is a failure.
+# v12.4.2: the REAL effect check (F4 doctrine). The old probe asked for
+# "the blue square" on a uniform blue image -- any in-range answer passed.
+# The new self-test draws two targets at KNOWN positions, runs them through
+# the PRODUCTION pipeline (prompt -> llama-server -> parse_uitars cascade
+# -> place), and requires the located points within 60 px of ground truth;
+# it also reads timings.prompt_n to catch a llama-server that RESIZES the
+# frames (llama.cpp #16842: Qwen-VL grounding needs >= 1024 image tokens).
 UITARS_URL=$(python3 -c "from dexiwa.config import get_config; print(get_config().uitars_url)" 2>/dev/null || echo "")
 if [ -n "$UITARS_URL" ]; then
-    uitars_probe=$(python3 - "$UITARS_URL" <<'PY' 2>/dev/null || echo "probe crashed"
-import base64, io, json, sys, urllib.request
-from dexiwa.platform.uitars import build_uitars_prompt, parse_uitars
-from dexiwa.platform.interfaces import Shot
-from PIL import Image
-
-url = sys.argv[1].rstrip("/")
-image = Image.new("RGB", (1344, 756), (30, 120, 200))
-buf = io.BytesIO()
-image.save(buf, format="JPEG", quality=90)
-body = {
-    "model": "ui-tars-2b",
-    "messages": [{"role": "user", "content": [
-        {"type": "image_url",
-         "image_url": {"url": "data:image/jpeg;base64,"
-                              + base64.b64encode(buf.getvalue()).decode()}},
-        {"type": "text", "text": build_uitars_prompt("the blue square")},
-    ]}],
-    "max_tokens": 18, "temperature": 0, "stream": False, "stop": ["')"],
-}
-req = urllib.request.Request(url + "/chat/completions",
-                             data=json.dumps(body).encode(),
-                             headers={"Content-Type": "application/json"},
-                             method="POST")
-try:
-    with urllib.request.urlopen(req, timeout=60) as r:
-        text = str(json.loads(r.read().decode())["choices"][0]
-                   ["message"]["content"])
-except Exception as e:
-    print(f"unreachable: {e}")
-    raise SystemExit
-shot = Shot(image=image, monitor=1, origin=(0, 0), scale=1.0)
-point = parse_uitars(text, shot, image.size)
-if point.found and 0 <= point.x <= 1344 and 0 <= point.y <= 756:
-    print(f"ok grounded ({point.x}, {point.y}) from {text.strip()[:40]!r}")
-else:
-    print(f"no_position: the server answered {text.strip()[:60]!r}")
-PY
-)
+    uitars_probe=$(python3 harness/live_uitars_probe.py selftest 2>/dev/null || echo "probe crashed")
     case "$uitars_probe" in
         ok*)  echo "[ok] UI-TARS island: $uitars_probe" ;;
         unreachable*) echo "[warn] llama-server not answering at $UITARS_URL —"
                       echo "       uitars_click stays unregistered (the brain and"
                       echo "       every other tool are unaffected; this is not a failure)" ;;
-        *)    echo "[!!] UI-TARS server answered but gave no usable position —"
+        clipped*) echo "[!!] llama-server IS RESIZING the VLA frames — $uitars_probe"
+              echo "     restart it with --image-min-tokens 1024 --image-max-tokens 1536"
+              echo "     (llama.cpp #16842: Qwen-VL grounding needs >= 1024 image tokens;"
+              echo "     mirror the same numbers in uitars_min/max_image_tokens)"
+              fail ;;
+        *)    echo "[!!] UI-TARS island self-test failed —"
               echo "     $uitars_probe"
               echo "     check the model files (UI-TARS-2B GGUF + mmproj) and --mmproj;"
-              echo "     the server must run with --image-min-tokens 1024 --image-max-tokens 1536"
-              echo "     (llama.cpp #16842: Qwen-VL grounding needs >= 1024 image tokens, and"
-              echo "     dexiwa's coordinate math assumes the server does not resize the frame)"
+              echo "     full diagnostic: python3 harness/live_uitars_probe.py"
               fail ;;
     esac
 else
