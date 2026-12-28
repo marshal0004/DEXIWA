@@ -401,6 +401,48 @@ class _CloudFailure(OllamaError):
         self.cooldown_s = cooldown_s
 
 
+def _sanitize_openai_history(messages: list[dict]) -> list[dict]:
+    """Normalize an Ollama-shaped chat history into STRICT OpenAI JSON.
+
+    v13.1 F1 (live fix 2026-12-28): local Ollama happily echoes back what
+    it produced — tool_calls.function.arguments as a dict and content as
+    dict/list — but the strict cloud providers (Google AI Studio,
+    Cloudflare Workers AI) reject those in the NEXT request with
+    HTTP 400 "... Value is not a string ...": the agent's replayed
+    history killed every following cloud turn. Normalize a COPY:
+    - tool_calls[].function.arguments dict/list -> JSON text
+    - content dict/list -> JSON text (string content passes through)
+    Returns a NEW list of NEW dicts; the caller-owned history that
+    Ollama keeps using is never mutated (the agent's local state must
+    stay exactly what it produced).
+    """
+    out: list[dict] = []
+    for m in messages:
+        m = dict(m)
+        calls = m.get("tool_calls")
+        if isinstance(calls, list):
+            fixed_calls = []
+            for c in calls:
+                if not isinstance(c, dict):
+                    fixed_calls.append(c)
+                    continue
+                c = dict(c)
+                fn = c.get("function")
+                if isinstance(fn, dict):
+                    fn = dict(fn)
+                    args = fn.get("arguments")
+                    if isinstance(args, (dict, list)):
+                        fn["arguments"] = json.dumps(args, ensure_ascii=False)
+                    c["function"] = fn
+                fixed_calls.append(c)
+            m["tool_calls"] = fixed_calls
+        content = m.get("content")
+        if isinstance(content, (dict, list)):
+            m["content"] = json.dumps(content, ensure_ascii=False)
+        out.append(m)
+    return out
+
+
 def _retry_after_from(exc: urllib.error.HTTPError) -> float | None:
     """Parse a sane Retry-After from a 429/5xx; None = use default."""
     try:
@@ -515,6 +557,11 @@ class BrainRouter:
                     tools, images, options, stream: bool) -> dict:
         """Ollama-shaped request -> OpenAI chat.completions body."""
         msgs = [dict(m) for m in messages]
+        # v13.1 F1: strict providers reject Ollama's loose history shapes
+        # (dict tool_calls.function.arguments, dict/list content) with
+        # 400 "Value is not a string" — sanitize a fresh copy so the
+        # agent's own history (which Ollama keeps accepting) is untouched.
+        msgs = _sanitize_openai_history(msgs)
         if images:
             if not msgs or msgs[-1].get("role") != "user":
                 raise OllamaError("images need a trailing user message")

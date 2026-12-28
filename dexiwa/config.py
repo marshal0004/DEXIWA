@@ -157,7 +157,12 @@ class Config:
     confirm_destructive: bool = True   # ask before pay/send/delete-class acts
     fps: int = 10                     # cat animation rate
     field_vision_swap: bool = True     # unload brain before loading vision model (distinct models only)
-    decision_model: str = "qwen3.5:0.8b"      # small fast router; "" = disabled
+    # v13.2: ONE model for brain + vision + routing. The 0.8b default was
+    # never pulled on the target box (the user runs qwen3.5:2b ONLY), so
+    # every fast-lane call 404'd and silently escalated — a fast lane that
+    # exists on paper only. Routing on the same 2b still keeps the lane
+    # (grammar-independent, quota-free locally, survives cloud failover).
+    decision_model: str = "qwen3.5:2b"       # fast router; "" = disabled
     decision_threshold: float = 0.75   # confidence needed to act without the big LLM
     fast_path: bool = True             # instant grammar + decision routing layer
     brain_keep_alive: str = "30m"     # ONE resident hybrid model: keep it warm (was 5m for the swap era)

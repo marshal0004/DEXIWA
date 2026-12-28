@@ -47,7 +47,10 @@ class TestConfig:
         # qwen3:4b brain + moondream eyes pair
         assert cfg.brain_model == "qwen3.5:2b"  # default survives
         assert cfg.vision_model == "qwen3.5:2b"  # same hybrid weights
-        assert cfg.decision_model == "qwen3.5:0.8b"
+        # v13.2: the fast router targets the ONE model the box actually has
+        # pulled (qwen3.5:2b) — the old 0.8b default was never pulled, so
+        # every fast-lane call 404'd and silently escalated.
+        assert cfg.decision_model == "qwen3.5:2b"
         assert cfg.num_predict == 300  # generation cap: no runaway CoT
 
 

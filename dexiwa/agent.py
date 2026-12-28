@@ -184,9 +184,17 @@ class Agent:
         confirm,
         speak_cb=None,
         status_cb=None,
+        fast_client: OllamaClient | None = None,
     ):
         self.cfg = cfg
         self.client = client
+        # v13.1 F2: the FAST lane (router + slot manager) may run on a
+        # different client than the brain. In cloud mode the brain is the
+        # BrainRouter (groq -> google -> cloudflare chain) but routing and
+        # slot bookkeeping stay on the LOCAL OllamaClient: the router must
+        # never spend cloud quota, and it must keep working while the
+        # cloud chain is failing over. None = same client as the brain.
+        fast = fast_client or client
         self.registry = registry
         self.memory = memory
         self.tts = tts
@@ -210,14 +218,14 @@ class Agent:
         # no decision model is configured (plain brain path, v0.1 behavior).
         self.grammar = FastGrammar(enabled=bool(getattr(cfg, "fast_path", True)))
         self.router = DecisionRouter(
-            client, getattr(cfg, "decision_model", "") or "",
+            fast, getattr(cfg, "decision_model", "") or "",
             registry, threshold=float(getattr(cfg, "decision_threshold", 0.75)),
             enabled=bool(getattr(cfg, "fast_path", True)) and bool(getattr(cfg, "decision_model", "")),
             keep_alive=getattr(cfg, "decision_keep_alive", "30m"),
             num_ctx=int(getattr(cfg, "num_ctx", 8192) or 8192),
         ) if registry else None
         self.slots = SlotManager(
-            client,
+            fast,
             getattr(cfg, "decision_model", "") or "",
             cfg.brain_model, cfg.vision_model,
         )

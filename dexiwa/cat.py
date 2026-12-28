@@ -306,6 +306,10 @@ def cat_busy(listening_on: bool, thinking_on: bool,
              speaking_until: float, now: float) -> bool:
     """Is the cat busy RIGHT NOW? Pure predicate (checked by tests).
 
+    speaking_until/now must be the SAME clock: the monotonic clock (v13.2 —
+    a wall clock can step under NTP and extend busy; references: freefall
+    tracks playback with a monotonic playing_until, agent.py).
+
     Root cause this fixes (live 2026-12-25): busy was read off the island
     lane, which sticks at "speaking" FOREVER after the cat says anything
     (nothing resets it) — so ambient behaviors and strolls were permanently
@@ -504,11 +508,42 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
         # ---- agent hooks ----
         def say(self, text: str):
+            # v13.2: the bubble window is MONOTONIC (wall clocks step under
+            # NTP and stretch busy — live flake 2026-12-28: the island stuck
+            # at "speaking" past its 4 s window on the e2e check). The lane
+            # itself settles on the explicit "spoken" event (audio drained)
+            # — localdive response.audio.stopped — with the 40 ms tick
+            # settle kept as the opensky-style guarded safety net.
             self.bubble_text = text
-            self.bubble_until = time.time() + max(4, min(14, 0.05 * len(text)))
+            self.bubble_until = time.monotonic() + max(4, min(14, 0.05 * len(text)))
             self.set_state("speaking")
             self.island.update("speaking", time.time(), reply=text)
             self.behaviors.note_activity(time.time())
+
+        def _settle_speaking(self, text: str | None = None):
+            """Speech is OVER: free the lane (v13.2, reference-verified).
+
+            localdive session/duplex.py: the TTS worker blocks, then posts
+            back; _silent("done") publishes response.audio.stopped and the
+            UI restores state — speaking->idle is an explicit done event,
+            never a display-state guess. JARVIS main.py:3081 gates the same
+            release on turn_done AND an empty audio queue; dexter-code's
+            waitForPlaybackToFinish requires server-done AND queue-drained
+            AND 250 ms silence. Guards here (opensky bar.js:347 re-checks
+            the mode inside the callback; NOCA tasks.go EndedAt once-guard
+            swallows late events):
+            - a live listening/thinking lane always wins (never downgraded);
+            - a late "spoken" for an older line can't settle a newer one
+              (text must match the LAST said line).
+            """
+            if self._listening_on or self._thinking_on:
+                return
+            if self.island.lane != "speaking":
+                return
+            if text is not None and self.bubble_text != text:
+                return  # a newer line is on the pill; this done event is stale
+            self.island.update("idle", time.time())
+            self.behaviors.note_activity(time.monotonic())
 
         def enter(self):
             """Dexter's arrival (dexter-code launch-entrance): the portal
@@ -563,6 +598,13 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                         self.thinking(val)
                     elif kind == "acting":
                         self.acting()
+                    elif kind == "spoken":
+                        # v13.2: the audio pipeline DRAINED — speech is over.
+                        # localdive pattern (duplex.py _spoken -> _silent
+                        # ("done") -> response.audio.stopped): release the
+                        # speaking lane on the real end of audio, not on a
+                        # bubble-expiry guess.
+                        self._settle_speaking(val if isinstance(val, str) else None)
                     elif kind == "heard":
                         # the user said something: show it in the island
                         # IMMEDIATELY (Freefall/Opensky pattern: you see
@@ -596,10 +638,14 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             # The island LANE must never gate life again: it sticks at
             # "speaking" after the first spoken line and froze the cat
             # (live 2026-12-25: no ambient, no strolls, dead cat).
+            # v13.2: monotonic clock end-to-end (bubble anchor, busy math,
+            # settle deadline) — wall-clock steps can no longer stretch
+            # the busy window; the settle call itself is the guarded
+            # opensky-style callback (re-checks lane + live flags inside).
             busy = cat_busy(self._listening_on, self._thinking_on,
-                            self.bubble_until, time.time())
-            if self.island.lane == "speaking" and time.time() > self.bubble_until:
-                self.island.update("idle", time.time())  # settle the pill
+                            self.bubble_until, time.monotonic())
+            if self.island.lane == "speaking" and time.monotonic() > self.bubble_until:
+                self._settle_speaking()  # safety net: the bubble window ran out
             # strolls: only while not busy and enabled (the xcb platform
             # choice makes self.move() honored on X11 AND XWayland, like
             # the Electron reference apps; pure-Wayland keeps the no-op)
@@ -781,7 +827,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.drawImage(self.rect(), img)
-            if self.bubble_text and time.time() < self.bubble_until:
+            if self.bubble_text and time.monotonic() < self.bubble_until:
                 self._draw_bubble(p)
 
         def _draw_bubble(self, p: QPainter):
@@ -941,7 +987,14 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             events.put(("say", text))
             get_convo().cat(text)
             if _audio_speak is not None:
-                _audio_speak(text)
+                try:
+                    _audio_speak(text)  # blocks until the user has heard it
+                finally:
+                    # v13.2 (localdive duplex.py:834-875): when the TTS call
+                    # returns, POST the done event — the speaking lane is
+                    # released by the real end of audio (and on TTS errors
+                    # too: never strand the cat mid-"speaking").
+                    events.put(("spoken", text))
 
         agent.speak_cb = speak
 

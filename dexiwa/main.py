@@ -41,7 +41,8 @@ def detect_backend() -> str:
     return "headless"
 
 
-def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
+def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None,
+                 fast_client=None):
     """Assemble the full agent. Pure wiring; safe to call headless."""
     # v8: the watchdog budget from config (cfg.brain_timeout_s, default 90)
     local = OllamaClient(cfg.ollama_url,
@@ -109,7 +110,11 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None):
 
     confirm = confirm or _default_confirm
     agent = Agent(cfg, client, registry, memory, tts, vision, confirm,
-                  speak_cb=speak_cb, status_cb=status_cb)
+                  speak_cb=speak_cb, status_cb=status_cb,
+                  # v13.1 F2: routing/slots stay on the LOCAL client even
+                  # when the brain is the cloud chain (never spend quota on
+                  # router calls; the fast lane survives cloud failover).
+                  fast_client=fast_client if fast_client is not None else local)
     agent.set_backend(detect_backend())
     register_vision_tool(registry, agent)
     return agent
@@ -244,9 +249,13 @@ def run_check(cfg) -> int:
                 for p in cloud]
         print(f"     free-tier guard: {'; '.join(caps)}")
         try:
+            # v13.1 F3: 512 (was 8) — gpt-oss spends a chunk of the budget
+            # on internal reasoning BEFORE the answer; num_predict=8 cut the
+            # probe off mid-think and the --check reported a cloud brain
+            # that was actually alive as dead.
             msg = router.chat(
                 "check", [{"role": "user", "content": "Reply with exactly one word: ok"}],
-                options={"num_predict": 8})
+                options={"num_predict": 512})
             print(f"[ok] cloud brain replied: {str(msg.get('content', ''))[:40]}")
             cloud_ok = True
         except OllamaError as e:

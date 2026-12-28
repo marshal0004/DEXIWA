@@ -2,10 +2,9 @@
 # Fresh-clone verifier: runs the whole check chain from a clean state.
 #
 # On the user's machine this curls the REAL Ollama (qwen3.5:2b) for text AND
-# vision, checks the Dexter-1-0.8B worker (the v9 hands), the UI-TARS-2B
-# llama-server (the v12.4 VLA island), the voice/STT model files, runs the
-# headless unit tests and the live E2E suite (real piper + real whisper-base
-# + real GUI).
+# vision, checks the UI-TARS-2B llama-server (the v12.4 VLA hand), the
+# voice/STT model files, runs the headless unit tests and the live E2E suite
+# (real piper + real whisper-base + real GUI).
 #
 # v12.4 (F4, 2026-12-28): every check now EXERCISES the real path and can
 # FAIL the script. The 2026-12-27 live log shipped "ALL GREEN" while the
@@ -203,9 +202,10 @@ if curl -fsS "$BASE/api/tags" >/dev/null 2>&1; then
         && echo "[ok] qwen3.5:2b is pulled (brain + eyes in one model)" \
         || { [ -n "${CLOUD:-}" ] && echo "[info] qwen3.5:2b NOT pulled — cloud brain is the planner, local is the offline fallback" \
              || { echo "[!!] qwen3.5:2b NOT pulled — run: ollama pull qwen3.5:2b"; fail; }; }
-    curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:0.8b" \
-        && echo "[ok] qwen3.5:0.8b router is pulled (fast lane)" \
-        || echo "[warn] qwen3.5:0.8b NOT pulled — the fast router will escalate (ollama pull qwen3.5:0.8b)"
+    # v13.2: the qwen3.5:0.8b fast-router warning is GONE by request —
+    # the user runs ONE local model (qwen3.5:2b) for brain + vision and
+    # the router/slots lane now targets it; 0.8b is never called, so a
+    # "NOT pulled" line was pure noise (it warned on every fresh box).
 else
     if [ -n "${CLOUD:-}" ]; then
         echo "[info] Ollama NOT reachable at $BASE — fine in cloud mode (local is only the offline fallback)"
@@ -364,18 +364,7 @@ else
     fi
 fi
 
-echo "== 6b. Dexter-1-0.8B worker: the v9 hands =="
-DEXTER_URL=$(python3 -c "from dexiwa.config import get_config; print(get_config().dexter_url)" 2>/dev/null || echo "ws://127.0.0.1:8765/ws")
-DEXTER_HEALTH=$(echo "$DEXTER_URL" | sed -e 's#^ws://#http://#' -e 's#/ws$#/healthz#')
-if curl -fsS "$DEXTER_HEALTH" >/dev/null 2>&1; then
-    echo "[ok] Dexter v106 worker alive ($DEXTER_URL)"
-else
-    echo "[warn] Dexter worker NOT running — the cat falls back to portal/ydotool hands"
-    echo "       start: cd DeskDive/engine/dexter && .venv/bin/python -m deskdive_dexter \\"
-    echo "               --model-dir <Dexter-1-0.8B snapshot> --device cuda:0"
-fi
-
-echo "== 6c. portal consent: background input, one-time (v9/v11) =="
+echo "== 6b. portal consent: background input, one-time (v9/v11) =="
 PORTAL_TOKEN="$HOME/.local/share/dexiwa/portal_restore_token"
 if [ -f "$PORTAL_TOKEN" ]; then
     echo "[ok] GNOME portal consent persisted (restore token on disk) —"
@@ -434,7 +423,21 @@ STT="$HOME/.cache/dexiwa/models/stt-whisper-base/.complete"
     || echo "[..] whisper-base (207 MB) will auto-download on first run"
 
 echo "== 8. LIVE end-to-end (real models; downloads on first run) =="
-python3 tests/e2e_live.py || { echo "E2E FAILED"; exit 1; }
+# v13.1 F4: HERMETIC for the cloud env — the e2e stages below verify the
+# LOCAL stack (ollama contract, GUI, voice). If the user's shell exports
+# GROQ_API_KEY etc, the harness used to route through the cloud chain and
+# the live counts went wrong ("0 router calls", "2 ollama requests").
+# Un-set every cloud key for THIS command only (the cloud chain itself is
+# still verified live in section 0 above); DEXIWA_KEYS_ENV points at an
+# empty file so main.py's keys.env loader finds nothing either.
+_KEYS_EMPTY=$(mktemp)
+env -u GROQ_API_KEY -u GOOGLE_API_KEY -u GEMINI_API_KEY \
+    -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID \
+    -u OPENROUTER_API_KEY -u GLM_API_KEY -u ZHIPU_API_KEY \
+    -u MINIMAX_API_KEY -u DEXIWA_CLOUD_URL -u DEXIWA_CLOUD_KEY \
+    -u DEXIWA_CLOUD_MODEL DEXIWA_KEYS_ENV="$_KEYS_EMPTY" \
+    python3 tests/e2e_live.py || { rm -f "$_KEYS_EMPTY"; echo "E2E FAILED"; exit 1; }
+rm -f "$_KEYS_EMPTY"
 
 # F4: the global gate — ALL GREEN only when nothing failed. The old script
 # printed "== ALL GREEN ==" unconditionally, green-lying through [!!]s.

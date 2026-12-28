@@ -255,11 +255,14 @@ def _gui_stage() -> int:
 
         def t_6600():
             cat = state["cat"]
-            # THE freeze fix: greeting bubble (2.3 s + 4 s) has EXPIRED — the
-            # cat must be FREE again (ambient + strolls allowed).
+            # THE freeze fix + v13.2: the bubble window is monotonic (a wall
+            # clock steps under NTP and stretched busy — the live flake that
+            # pinned the island at "speaking" here), and the lane settles on
+            # the explicit "spoken" event (localdive response.audio.stopped)
+            # with the tick settle as the opensky guarded safety net.
             check("gui.busy-released-after-speaking",
                   not cat_busy(cat._listening_on, cat._thinking_on,
-                               cat.bubble_until, time.time())
+                               cat.bubble_until, time.monotonic())
                   and cat.island.lane == "idle",
                   f"lane={cat.island.lane}")
             cat.strolls.s.next_at = time.monotonic() - 1  # poke: walk now
@@ -380,8 +383,19 @@ def e2e_ollama() -> None:
               res.get("spoken", ""))
         check("agent.text-routed-to-qwen3.5:2b", rec.calls_to("qwen3.5:2b") >= 2,
               f"{rec.calls_to('qwen3.5:2b')} brain calls")
-        check("agent.router-ran-on-small-model", rec.calls_to("qwen3.5:0.8b") >= 1,
-              f"{rec.calls_to('qwen3.5:0.8b')} router calls")
+        # v13.2: the fast router runs on the ONE model the box has pulled
+        # (qwen3.5:2b — brain, vision AND routing; 0.8b is never pulled and
+        # must never be called). Router calls carry no tools and no images
+        # (decision.py sends the routing prompt bare), brain turns attach
+        # the tool schema, vision turns attach images — countable by shape.
+        router_model = cfg.decision_model
+        router_calls = sum(
+            1 for r in rec.requests
+            if r.get("model") == router_model and not r.get("unload")
+            and not r.get("tools") and not r.get("images"))
+        check("agent.router-ran-on-configured-model",
+              router_calls >= 1 and router_model == "qwen3.5:2b",
+              f"{router_calls} router calls on {router_model}")
 
         # vision: the SAME hybrid model, WITH images on the request
         from dexiwa.perception.vision import VisionLoop
