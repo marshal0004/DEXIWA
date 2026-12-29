@@ -131,7 +131,10 @@ Open gedit (or any app with a text box), click into the text area, then:
   ON IT (green arc).
 - **Automated twin:** verify.sh 6e clicks a real checkbox in the
   practice window and the app's TRUE state records the toggle — plus a
-  before/after AT-SPI tree diff (nothing else may change).
+  before/after AT-SPI tree diff (nothing else may change). v17: the
+  practice app is PINNED to the connect-tested live at-spi socket (see
+  6e below), so its tree really publishes and the element lane (not the
+  pixel fallback) does the click.
 
 ### 3.4 Scrolling
 
@@ -143,7 +146,10 @@ Open gedit (or any app with a text box), click into the text area, then:
   waits for the desktop to stop churning (3 s idle, 150 ms re-probe,
   8 s bound) before the next step — window animations can't race it.
 - **Automated twin:** 6e scrolls a 12-row list and requires the
-  vadjustment value to actually move.
+  vadjustment value to actually move. v17: the wheel is aimed at the
+  LIST's own rectangle from the AT-SPI tree — Wayland windows report
+  their position as (0,0) to GTK, so the old window-center math landed
+  the wheel over the radios and the list never moved.
 
 ### 3.5 Seeing (the eyes, verbal)
 
@@ -233,8 +239,11 @@ nothing else was touched, and the production paths did it.
 | `DEXIWA_SETTLE=off` | the settle-loop kill switch if you ever need raw latency |
 | `[brain] groq failed: HTTP 403 error code 1010` | Cloudflare is blocking your IP for groq.com — not a DEXIWA bug; the chain fails over to google automatically. Use another network/VPN for groq, or leave google first |
 | google 400 INVALID_ARGUMENT after a tool round | fixed in v16 (the replayed tool history now carries tool_call ids/ids pairing + strict OpenAI fields); `git pull` if you still see it |
-| `AT-SPI: Unable to open bus connection ... No such file or directory` | v16 auto-repairs it: a dead login-session AT_SPI_BUS_ADDRESS is dropped and re-queried via DBus (both the live app and the scene driver). If it persists: re-login, or `busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress` to confirm the live registry |
+| `AT-SPI: Unable to open bus connection ... No such file or directory` | v16 dropped a dead login-session AT_SPI_BUS_ADDRESS; v17 goes further — the scene driver pins the practice app to the connect-tested live at-spi socket (the atk-bridge's ~/.cache/at-spi cache survives registry restarts and can still send fresh apps to a dead socket; an explicit AT_SPI_BUS_ADDRESS wins over the cache). If it persists after a pull: re-login, or `busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress` to confirm the live registry |
 | 6e `fail (element lane: ...; pixel lane: llama-server down)` | the element lane missed AND the VLA pixel lane had no llama-server: start llama-server (section 1) and rerun; the scene then clicks through UI-TARS grounding |
+| 6e `scroll ... the list never moved` | fixed in v17 — the wheel now aims at the list's own rectangle from the AT-SPI tree (Wayland reports window positions as (0,0), so window-center math aimed wrong); `git pull` |
+| 6e `combo ... new keyvals []` | fixed in v17 — the click step leaves keyboard focus on the checkbox, so the driver now shift+tabs back to the entry (the app's state file reports `entry_focus`) before ctrl+a; `git pull` |
+| 5b `XML syntax error ... element <function> closed by </parameter>` | not a context failure — qwen3.5 mis-nests its own XML tool call and Ollama's server-side parser 500s the whole request. v17 makes verify 5b run the agent's own v13 raw-mode retry (no `tools` on the wire, manifest in the system prompt) so the check judges the payload by the raw lane's answer |
 | e2e gui/app stages on your real desktop | they always drive a PRIVATE Xvfb now (hermetic); set `DEXIWA_E2E_REAL_DISPLAY=1` only if you deliberately want the real display |
 | "[warn] no Xvfb binary" in the e2e stages | `sudo pacman -S xorg-server-xvfb` (tiny) — without it the stages fall back to your real display and the timing checks can flake |
 

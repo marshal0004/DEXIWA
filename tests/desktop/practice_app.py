@@ -27,8 +27,14 @@ Usage: python3 practice_app.py STATE_FILE [--title NAME] [--at X,Y]
 State JSON (rewritten atomically after EVERY event; heartbeat every 500 ms):
   {"focused": bool, "text": str, "keys": [str], "clicks": [{...}],
    "sync": bool, "size": "small|medium|large", "row": int|null,
-   "scroll": float, "saved": int, "active": bool, "x", "y", "w", "h",
-   "t": float}
+   "scroll": float, "saved": int, "active": bool, "entry_focus": bool,
+   "x", "y", "w", "h", "t": float}
+
+entry_focus (v17): the ENTRY widget's has_focus() at write time. The
+scene driver's COMBO step reads it -- a pointer click on the checkbox
+moves keyboard focus there, and ctrl+a must be re-aimed at the entry
+with one shift+tab first. The state file is the truth; guessing focus
+is what shipped "new keyvals []".
 """
 
 import json
@@ -59,6 +65,7 @@ class PracticeApp:
             "focused": False, "text": "", "keys": [], "clicks": [],
             "sync": False, "size": "medium", "row": None,
             "scroll": 0.0, "saved": 0, "active": False,
+            "entry_focus": False,
             "x": None, "y": None, "w": None, "h": None,
             "t": time.monotonic(),
         }
@@ -131,6 +138,10 @@ class PracticeApp:
     # ---- the true-state writes ----
 
     def _write(self) -> None:
+        # entry_focus is read LIVE at write time (v17): every event write
+        # carries who currently holds keyboard focus -- the true-state
+        # doctrine, no guessing.
+        self.state["entry_focus"] = bool(self.entry.has_focus())
         self.state["t"] = time.monotonic()
         tmp = self.file.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state), encoding="utf-8")

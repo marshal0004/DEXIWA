@@ -1439,6 +1439,16 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             except Exception as e:
                 print(f"[mic] unavailable: {e}")
                 get_convo().err(f"mic unavailable: {e}")
+        else:
+            # v17 (live 2026-12-30, e2e app.mic-or-fallback-announced):
+            # --no-mic said NOTHING on the terminal -- the mic=off banner
+            # is convo.sys(), and SYS is file-only (_ECHO_TAGS is YOU/TOOL/
+            # ROUTE/ERR), so the person at the keyboard never learned why
+            # the cat cannot hear them. The OFF case now announces its own
+            # lane, exactly like the on/unavailable cases do.
+            print("[mic] mic=off — terminal input only (--no-mic; "
+                  "the cat cannot hear you)")
+            get_convo().mic("off (--no-mic): terminal input only")
         win.mic = mic
         if mic_started:
             print("[mic] listening — just talk to the cat")

@@ -20,10 +20,15 @@ LINUX_DISPLAY doctrine: the a11y tree is the second witness):
                -> entry text == proof, keys saw Return
   step CLICK  : the "Enable sync" checkbox through the AT-SPI element
                lane (hands().click) -> sync toggled, text UNTOUCHED
-  step SCROLL : act.scroll("down", ...) over the list -> vadjustment moved
+  step SCROLL : act.scroll("down", ...) over the LIST's own rectangle
+               (tree extents first; the window-geometry fallback stays)
+               -> vadjustment moved
   step COMBO  : ctrl+a through act.press_keys -> both keyvals recorded
+               (the entry is re-focused FIRST when the click step took
+               it -- the practice app reports entry_focus in its state)
 
-Verdicts (verify.sh section 6e consumes the single final line):
+Verdicts (verify.sh section 6e consumes the first stdout line -- keep
+stdout protocol-pure; every diagnostic goes to stderr):
   ok scene ...      every step proven
   no-display / no-gtk / no-actuator / no-atspi / not-ready  honest skips
   fail ...          a step was proven WRONG (with the diagnosis)
@@ -36,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -87,6 +93,50 @@ def read_state(state_file: Path) -> dict:
     raise NotReady("the practice app state cannot be read")
 
 
+def live_atspi_bus_address(runtime: str | None = None) -> str | None:
+    """The LIVE at-spi registry address, found WITHOUT trusting env or the
+    session bus: glob the runtime dir's at-spi2 socket dirs and
+    connect-test each one. A socket dir from an outlived login session
+    has no file at all (the 2026-12-30 live warning: "Failed to connect
+    to socket /run/user/1000/at-spi2-328D13/socket: No such file or
+    directory"); a leftover socket FILE from a dead registry refuses
+    the connection (ECONNREFUSED); only the live registry ACCEPTS. The
+    connect test is the whole difference between an address that exists
+    and an address that ANSWERS.
+
+    Why env/dbus are not enough: AT_SPI_BUS_ADDRESS (v16's drop) is only
+    half the story -- the atk-bridge also consults its ~/.cache/at-spi/
+    bus_<display> cache, which survives registry restarts and sends
+    freshly spawned apps to a dead socket even with a clean env. An
+    explicitly set AT_SPI_BUS_ADDRESS wins over that cache, so the
+    practice app is PINNED to the socket this function proved live.
+    """
+    import glob as _glob
+
+    base = runtime or os.environ.get(
+        "XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    try:
+        paths = _glob.glob(f"{base}/at-spi2-*/socket")
+    except Exception:
+        return None
+
+    def _mtime(path: str) -> float:
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return 0.0
+
+    for path in sorted(paths, key=_mtime, reverse=True):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(0.5)
+                s.connect(path)
+            return f"unix:path={path}"
+        except OSError:
+            continue
+    return None
+
+
 # ---------------------------------------------------------------------------
 # The pure scene logic — unit-testable with fake actuator/hands
 # (tests/test_scene_driver.py), exactly like cua's injected probes.
@@ -98,18 +148,83 @@ def atspi_value(hand, needle: str, role: str = "edit") -> str | None:
     localdive's Calculator reads the display through the Linux AT-SPI
     tree (tests/desktop/worlds.py LINUX_DISPLAY: walk the app, read the
     'text'/'entry' role's text). The same walk, through DEXIWA'S OWN
-    production look() (bounded, active-window anchored)."""
+    production look() (bounded, active-window anchored).
+
+    v17: a GtkEntry is often NAMELESS (the placeholder is not its
+    accessible name -- the 2026-12-30 live run proved it: seen=None
+    with the app publishing), so after the name/label miss the walk
+    falls back to the first element of the asked ROLE -- the same
+    element the Calculator doctrine would have read by role."""
     if hand is None:
         return None
     try:
         view = hand.look()
     except Exception:
         return None
+    role_f = (role or "").strip().lower()
+    by_role = None
     for el in view.elements:
+        label = getattr(el, "label", "") or ""
         if needle.lower() in (el.name or "").lower() or needle.lower() in \
-                (el.label or "").lower():
+                label.lower():
             return el.value or ""
-    return None
+        if role_f and by_role is None and str(getattr(
+                el, "role", "") or "").strip().lower() == role_f:
+            by_role = el
+    return (by_role.value or "") if by_role is not None else None
+
+
+def scroll_point(hand, state: Callable[[], dict]) -> tuple[int, int, str]:
+    """(x, y, via) for the wheel: the item list's own rectangle from the
+    AT-SPI tree (desktop coordinates are ground truth -- the registry
+    tracks window positions even on Wayland), else the window geometry
+    from the state file.
+
+    v17 (live 2026-12-30): the geometry path computed the window center
+    from configure-event x/y, which under Wayland GTK reports (0, 0) --
+    the wheel then landed wherever (w/2, h/2) falls on the REAL screen,
+    over the radios on the live run, and the list never moved
+    ("vadjustment 0.0 -> 0.0"). The tree-first order fixes the aim;
+    the geometry fallback stays for the no-tree case."""
+    if hand is not None:
+        try:
+            view = hand.look()
+        except Exception:
+            view = None
+        if view is not None:
+            rows = []
+            for el in getattr(view, "elements", None) or []:
+                name = str(getattr(el, "name", "") or "").strip().lower()
+                role = str(getattr(el, "role", "") or "").strip().lower()
+                if name.startswith("item ") or role in ("tree", "table",
+                                                        "list"):
+                    rows.append(el)
+
+            def _area(el) -> int:
+                try:
+                    w = int(getattr(el, "width", 0) or 0)
+                    h = int(getattr(el, "height", 0) or 0)
+                    return max(0, w) * max(0, h)
+                except (TypeError, ValueError):
+                    return 0
+
+            def _center(el) -> tuple[int, int]:
+                try:
+                    left = int(getattr(el, "left", 0) or 0)
+                    top = int(getattr(el, "top", 0) or 0)
+                    return (left + int(getattr(el, "width", 0) or 0) // 2,
+                            top + int(getattr(el, "height", 0) or 0) // 2)
+                except (TypeError, ValueError):
+                    return 0, 0
+
+            if rows:
+                best = max(rows, key=_area)
+                if _area(best) > 0:
+                    return (*_center(best), "atspi")
+    geo = state()
+    return (int((geo.get("x") or 0) + (geo.get("w") or 400) / 2),
+            int((geo.get("y") or 0) + (geo.get("h") or 300) / 2),
+            "geometry")
 
 
 def run_scene(act, hand, state: Callable[[], dict],
@@ -201,9 +316,7 @@ def run_scene(act, hand, state: Callable[[], dict],
 
     # ---- step SCROLL: the list's vadjustment actually moves ----
     scroll0 = float(state().get("scroll") or 0.0)
-    geo = state()
-    x = int((geo.get("x") or 0) + (geo.get("w") or 400) / 2)
-    y = int((geo.get("y") or 0) + (geo.get("h") or 300) / 2)
+    x, y, via = scroll_point(hand, state)
     try:
         act.scroll("down", 8, x=x, y=y)
     except Exception as exc:
@@ -212,10 +325,26 @@ def run_scene(act, hand, state: Callable[[], dict],
     sleep(0.3)
     settle("scene scroll")
     scroll1 = float(state().get("scroll") or 0.0)
+    out["scroll_via"] = via
     out["scroll"] = (scroll1 > scroll0) or \
         f"fail (vadjustment {scroll0} -> {scroll1}: the list never moved)"
 
     # ---- step COMBO: ctrl+a reaches the entry as two keyvals ----
+    # v17 (live 2026-12-30): the CLICK step leaves keyboard focus on the
+    # checkbox -- a real pointer click (element lane and pixel lane
+    # alike) focuses what it hits -- so the chord reached the WINDOW but
+    # not the ENTRY: "new keyvals []" every run. The practice app now
+    # reports entry_focus (the true-state doctrine: the FILE says who
+    # has focus); when the entry lost it, ONE shift+tab walks the focus
+    # chain back (entry <- checkbox is the adjacent link) before the
+    # chord, exactly what a person does before pressing ctrl+a.
+    if state().get("entry_focus") is False:
+        try:
+            act.press_keys(["shift", "tab"])
+        except Exception as exc:
+            out["combo"] = f"fail (refocus raised: {exc})"
+            return out
+        sleep(0.2)
     keys0 = len(state().get("keys") or [])
     try:
         act.press_keys(["ctrl", "a"])
@@ -250,6 +379,8 @@ def verdict_from(scene: dict) -> str:
 
 
 def main() -> None:
+    def err(*args) -> None:   # diagnostics go to stderr; stdout is protocol
+        print(*args, file=sys.stderr)
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         print("no-display (headless box: no WAYLAND_DISPLAY/DISPLAY)")
         return
@@ -262,8 +393,25 @@ def main() -> None:
     from dexiwa.platform.atspi import drop_dead_atspi_env
 
     if drop_dead_atspi_env():
-        print("[atspi] stale AT_SPI_BUS_ADDRESS dropped (dead socket; "
-              "re-querying org.a11y.Bus for the live registry)")
+        err("[atspi] stale AT_SPI_BUS_ADDRESS dropped (dead socket; "
+            "re-querying org.a11y.Bus for the live registry)")
+    # v17 (live 2026-12-30): dropping the dead env var was not enough --
+    # the atk-bridge then read its ~/.cache/at-spi/bus_<display> cache
+    # (which survives registry restarts) and STILL walked the practice
+    # app to the dead socket ("pid 8158 ... at-spi2-328D13/socket: No such
+    # file or directory"), so its tree never published and the element
+    # lane could not find 'Enable sync'. Pin the CONNECT-TESTED live
+    # socket as the env var BEFORE any atspi use: an explicit
+    # AT_SPI_BUS_ADDRESS wins over the cache, and the pin covers the
+    # driver's own libatspi AND the child (it inherits os.environ).
+    live = live_atspi_bus_address()
+    if live:
+        os.environ["AT_SPI_BUS_ADDRESS"] = live
+        err(f"[atspi] pinned to the connect-tested live bus socket: {live}")
+    else:
+        err("[atspi] no connect-tested at-spi2 socket found in the runtime "
+            "dir -- the child re-queries org.a11y.Bus (verify 2c checks "
+            "it answers)")
     try:
         import gi
 
@@ -328,9 +476,11 @@ def main() -> None:
         scene = run_scene(act, hand, state,
                           settle=settle_after_action,
                           pixel_fallback=True)
-        for k, v in scene.items():
-            print(f"  {k}: {v}")
+        # stdout is the verify.sh protocol (the FIRST line is matched by
+        # the case): the verdict first, per-step details on stderr only.
         print(verdict_from(scene))
+        for k, v in scene.items():
+            err(f"  {k}: {v}")
         if "--keep" in sys.argv:
             print(f"[keep] artifacts: {tmp}")
     finally:

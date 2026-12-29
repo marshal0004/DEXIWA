@@ -12,13 +12,27 @@ cua's injected-probe doctrine (the same split the whole repo uses):
   the entry is a fail).
 - run_scene() SCROLL: vadjustment strictly increased.
 - run_scene() COMBO: ctrl and a both recorded.
-- atspi_value(): the second witness reads the live entry value from
-  the tree; None without hands (honest skip).
+- run_scene() COMBO refocus (v17): when the state says the entry LOST
+  focus (the click on the checkbox takes it), ONE shift+tab re-aims the
+  chord at the entry BEFORE ctrl+a -- never sent when it kept focus.
+- scroll_point() (v17): the wheel aims at the LIST's own rectangle from
+  the AT-SPI tree; the window-geometry fallback only without one.
+- live_atspi_bus_address() (v17): only a socket that ACCEPTS a
+  connection is live -- an existing-but-dead file is not good enough.
+- atspi_value(): the second witness reads the live entry value from the
+  tree; None without hands (honest skip); a nameless entry is found by
+  ROLE (a GtkEntry's placeholder is not its accessible name).
 """
 
 from __future__ import annotations
 
-from tests.desktop.run import (atspi_value, run_scene, verdict_from)
+from tests.desktop.run import (
+    atspi_value,
+    live_atspi_bus_address,
+    run_scene,
+    scroll_point,
+    verdict_from,
+)
 
 
 class FakeState:
@@ -28,6 +42,7 @@ class FakeState:
         self.d = {"focused": True, "text": "", "keys": [], "clicks": [],
                   "sync": False, "size": "medium", "row": None,
                   "scroll": 0.0, "saved": 0, "active": True,
+                  "entry_focus": True,
                   "x": 40, "y": 40, "w": 520, "h": 380, "t": 0.0}
 
     def __call__(self):
@@ -71,6 +86,20 @@ class FakeElement:
     def __init__(self, name, value=""):
         self.name = name
         self.label = name
+        self.value = value
+
+
+class FakeTreeElement:
+    """An element WITH tree geometry (scroll_point's contract, v17)."""
+
+    def __init__(self, name="", role="", left=0, top=0, width=0,
+                 height=0, value=""):
+        self.name = name
+        self.role = role
+        self.left = left
+        self.top = top
+        self.width = width
+        self.height = height
         self.value = value
 
 
@@ -186,6 +215,139 @@ class TestRunScene:
         # the click step reports the missing element lane and stops there
         assert "element lane" in str(scene["click"])
 
+    # ---- v17: the COMBO refocus contract ----
+
+    def test_combo_refocuses_when_the_entry_lost_focus(self):
+        state = FakeState()
+        state.d["entry_focus"] = False      # the click took it
+        act = FakeActuator(state)
+        scene = run_scene(act, FakeHands(state), state)
+        chords = [a[1] for a in act.acted if a[0] == "keys"]
+        assert ["shift", "tab"] in chords       # the refocus happened
+        assert ["ctrl", "a"] in chords          # and the chord followed it
+        assert scene["combo"] is True
+
+    def test_combo_keeps_focus_no_refocus_sent(self):
+        state = FakeState()                     # entry_focus True
+        act = FakeActuator(state)
+        run_scene(act, FakeHands(state), state)
+        chords = [a[1] for a in act.acted if a[0] == "keys"]
+        assert ["shift", "tab"] not in chords   # nothing re-aimed
+
+    def test_combo_refocus_failure_is_a_named_fail(self):
+        state = FakeState()
+        state.d["entry_focus"] = False
+
+        class RefocusBreaker(FakeActuator):
+            # only the shift+tab re-aim may fail; later chords still work
+            def press_keys(self, keys):
+                if list(keys) == ["shift", "tab"]:
+                    raise RuntimeError("portal refused")
+                return super().press_keys(keys)
+
+        scene = run_scene(RefocusBreaker(state), FakeHands(state), state)
+        assert str(scene["combo"]).startswith("fail (refocus raised")
+
+
+class TestScrollPoint:
+    """v17: the wheel aims at the LIST's own rectangle from the tree."""
+
+    def test_prefers_the_list_rows_from_the_tree(self):
+        class Hand:
+            def look(self):
+                return FakeView([
+                    FakeTreeElement(name="typed text lands here", role="edit",
+                                    left=100, top=50, width=300, height=30),
+                    FakeTreeElement(name="item 03", role="listitem",
+                                    left=100, top=200, width=280, height=24),
+                    FakeTreeElement(name="item 04", role="listitem",
+                                    left=100, top=224, width=280, height=40),
+                ])
+
+        x, y, via = scroll_point(Hand(), FakeState())
+        assert via == "atspi"
+        assert (x, y) == (100 + 140, 224 + 20)   # the widest row's center
+
+    def test_tree_without_rows_falls_back_to_geometry(self):
+        class Hand:
+            def look(self):
+                return FakeView([])
+
+        x, y, via = scroll_point(Hand(), FakeState())
+        assert via == "geometry"
+        assert (x, y) == (40 + 260, 40 + 190)     # FakeState's window center
+
+    def test_no_hand_falls_back_to_geometry(self):
+        x, y, via = scroll_point(None, FakeState())
+        assert via == "geometry"
+        assert (x, y) == (40 + 260, 40 + 190)
+
+    def test_a_larger_tree_element_wins_over_single_rows(self):
+        class Hand:
+            def look(self):
+                return FakeView([
+                    FakeTreeElement(name="item 00", role="listitem",
+                                    left=10, top=10, width=20, height=20),
+                    FakeTreeElement(name="", role="tree",
+                                    left=0, top=200, width=480, height=120),
+                ])
+
+        x, y, via = scroll_point(Hand(), FakeState())
+        assert via == "atspi"
+        assert (x, y) == (240, 260)
+
+
+class TestLiveAtspiBusAddress:
+    """v17: only a socket that ACCEPTS a connection is live."""
+
+    def test_returns_the_listening_socket(self, tmp_path):
+        import socket as _socket
+
+        live = tmp_path / "at-spi2-aa" / "socket"
+        live.parent.mkdir(parents=True)
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(live))
+        srv.listen(1)
+        try:
+            got = live_atspi_bus_address(runtime=str(tmp_path))
+            assert got == f"unix:path={live}"
+        finally:
+            srv.close()
+            live.unlink(missing_ok=True)
+
+    def test_ignores_dead_files_and_empty_dirs(self, tmp_path):
+        dead = tmp_path / "at-spi2-bb" / "socket"
+        dead.parent.mkdir(parents=True)
+        dead.write_text("not a socket")     # exists, but cannot answer
+        (tmp_path / "at-spi2-cc").mkdir()   # a dir with NO socket at all
+        try:
+            assert live_atspi_bus_address(runtime=str(tmp_path)) is None
+        finally:
+            dead.unlink(missing_ok=True)
+
+    def test_prefers_the_listening_socket_over_a_dead_older_one(self, tmp_path):
+        import socket as _socket
+        import os as _os
+
+        dead = tmp_path / "at-spi2-old" / "socket"
+        dead.parent.mkdir(parents=True)
+        dead.write_text("")
+        live = tmp_path / "at-spi2-new" / "socket"
+        live.parent.mkdir(parents=True)
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(live))
+        srv.listen(1)
+        # make the dead one the NEWEST by mtime: the ordering must still
+        # connect-test every candidate and pick the one that answers
+        _os.utime(dead, (_os.path.getmtime(live) + 100,) * 2)
+        try:
+            got = live_atspi_bus_address(runtime=str(tmp_path))
+            assert got == f"unix:path={live}"
+        finally:
+            srv.close()
+            live.unlink(missing_ok=True)
+            dead.unlink(missing_ok=True)
+
 
 class TestAtspiWitness:
     def test_reads_entry_value_from_tree(self):
@@ -203,3 +365,19 @@ class TestAtspiWitness:
                 return FakeView([])
 
         assert atspi_value(Empty(), "nothing") is None
+
+    def test_a_nameless_entry_is_found_by_role(self):
+        class Hand:
+            def look(self):
+                return FakeView([
+                    FakeTreeElement(name="Enable sync", role="checkbox",
+                                    left=0, top=0, width=90, height=20),
+                    FakeTreeElement(name="", role="edit",
+                                    left=0, top=40, width=200, height=24),
+                ])
+
+        class State:
+            def __call__(self):
+                return {}
+
+        assert atspi_value(Hand(), "typed text lands here") == ""

@@ -263,21 +263,64 @@ echo "== 5b. REAL agent payload vs REAL model context (v12.2, F4) =="
 # NOTHING". A completed tool call is a substantive reply: the point of
 # this check is payload-vs-context (HTTP 400), and 200 + a tool call
 # means the payload FITS. num_predict is now 64 so a small call completes.
+# v17 (live 2026-12-30): the request with `tools` came back HTTP 500
+# `XML syntax error ... element <function> closed by </parameter>` --
+# qwen3.5 mis-nests its own XML tool call and Ollama's SERVER-side Go
+# parser refuses the whole reply. agent._chat already handles exactly
+# this with the v13 raw-mode retry (no `tools` on the wire, the manifest
+# rides in the system prompt, extraction client-side). This check now
+# runs the SAME production retry, so a tool-parse 500 is judged by the
+# raw lane's answer, not as a payload failure -- HTTP 400 stays the real
+# context rejection it always was.
 ctx_probe=$(python3 - <<'PY' 2>/dev/null || echo "probe crashed"
-import json, os, urllib.request, urllib.error
+import contextlib, io, json, os, urllib.request, urllib.error
 from dexiwa.config import get_config
-from dexiwa.prompts import system_prompt
+from dexiwa.ollama_client import extract_tool_calls
+from dexiwa.prompts import raw_tools_manifest, system_prompt
 from dexiwa.tools.registry import Registry
 from dexiwa.tools.desktop import register_desktop_tools
 from dexiwa.tools.shell import register_shell_tools
 from dexiwa.tools.system import register_system_tools
 
+# the registrations themselves can print [tools] notices to stdout (the
+# element-hands OFF recipe on a box without the binding) -- that would
+# prepend to THIS probe's protocol line and break verify.sh's case match.
+# The probe's own stdout is the ONLY stdout allowed here.
 cfg = get_config()
 registry = Registry()
-register_desktop_tools(registry, vision=None,
-                       dexter_url=str(getattr(cfg, "dexter_url", "") or ""))
-register_system_tools(registry)
-register_shell_tools(registry)
+with contextlib.redirect_stdout(io.StringIO()):
+    register_desktop_tools(registry, vision=None,
+                           dexter_url=str(getattr(cfg, "dexter_url", "") or ""))
+    register_system_tools(registry)
+    register_shell_tools(registry)
+schemas = registry.schemas()
+base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
+if not base.startswith("http"):
+    base = "http://" + base
+
+
+def post(payload):
+    req = urllib.request.Request(base + "/api/chat",
+                                 data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.loads(r.read().decode()).get("message", {}) or {}
+
+
+def say(lane, reply, calls):
+    if calls:
+        name = ((calls[0] or {}).get("function", {}) or {}).get("name", "?")
+    else:
+        name = ""
+    tail = f"answered with a tool call ({name})" if calls \
+        else f"replied: {reply[:40]}"
+    note = "" if lane == "tools" else \
+        "; raw-mode retry lane (the server tool-parse 500'd; agent v13 path)"
+    print(f"ok num_ctx={cfg.num_ctx} tools={len(registry.tools)} "
+          f"{tail} — the payload fits{note}")
+
+
 body = {
     "model": cfg.brain_model,
     "stream": False,
@@ -286,35 +329,56 @@ body = {
         {"role": "system", "content": system_prompt(registry.tool_names())},
         {"role": "user", "content": "Reply with exactly one word: meow"},
     ],
-    "tools": registry.schemas(),
+    "tools": schemas,
     "options": {"num_predict": 64, "num_ctx": cfg.num_ctx},
 }
-base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-if not base.startswith("http"):
-    base = "http://" + base
-req = urllib.request.Request(base + "/api/chat",
-                             data=json.dumps(body).encode(),
-                             headers={"Content-Type": "application/json"},
-                             method="POST")
 try:
-    with urllib.request.urlopen(req, timeout=300) as r:
-        msg = json.loads(r.read().decode()).get("message", {}) or {}
-        reply = str(msg.get("content", "")).strip()
-        calls = msg.get("tool_calls") or []
-        if reply:
-            print(f"ok num_ctx={cfg.num_ctx} tools={len(registry.tools)} "
-                  f"replied: {reply[:40]}")
-        elif calls:
-            name = ((calls[0] or {}).get("function", {}) or {}).get("name", "?")
-            print(f"ok num_ctx={cfg.num_ctx} tools={len(registry.tools)} "
-                  f"answered with a tool call ({name}) — the payload fits; "
-                  f"the model chose to act, not chat")
-        else:
-            print(f"empty: HTTP 200 but the model said NOTHING "
-                  f"(num_ctx={cfg.num_ctx}, tools={len(registry.tools)})")
+    msg = post(body)
+    reply = str(msg.get("content", "")).strip()
+    calls = msg.get("tool_calls") or []
+    if reply or calls:
+        say("tools", reply, calls)
+    else:
+        print(f"empty: HTTP 200 but the model said NOTHING "
+              f"(num_ctx={cfg.num_ctx}, tools={len(registry.tools)})")
 except urllib.error.HTTPError as e:
-    detail = e.read().decode(errors="replace")[:160]
-    print(f"HTTP {e.code}: {detail}")
+    detail = e.read().decode(errors="replace")[:200]
+    toolparse = e.code == 500 and (
+        "xml syntax error" in detail.lower()
+        or "element <function" in detail.lower())
+    if toolparse:
+        # the agent's v13 raw-mode retry, same wire shape: NO `tools` param
+        # (the server never tool-parses the reply), manifest in the system
+        # prompt, calls extracted client-side.
+        raw = dict(body)
+        raw.pop("tools")
+        raw["messages"] = [
+            {"role": "system",
+             "content": system_prompt(registry.tool_names()) + "\n\n"
+                        + raw_tools_manifest(schemas)},
+            body["messages"][1],
+        ]
+        try:
+            msg = post(raw)
+            reply = str(msg.get("content", "")).strip()
+            calls = extract_tool_calls(
+                reply, set(registry.tool_names())) or []
+            if reply or calls:
+                say("raw", reply, calls)
+            else:
+                print(f"empty: raw-mode retry answered NOTHING "
+                      f"(num_ctx={cfg.num_ctx}, tools={len(registry.tools)})")
+        except (urllib.error.HTTPError, OSError) as e2:
+            d2 = ""
+            if hasattr(e2, "read"):
+                try:
+                    d2 = e2.read().decode(errors="replace")[:160]
+                except Exception:
+                    d2 = str(e2)[:160]
+            code = getattr(e2, "code", "unreachable")
+            print(f"HTTP {code}: {d2 or e2}")
+    else:
+        print(f"HTTP {e.code}: {detail}")
 except OSError as e:
     print(f"unreachable: {e}")
 PY

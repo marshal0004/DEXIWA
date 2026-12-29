@@ -385,3 +385,61 @@ Symptoms and their fixes, from the live `34/40` run:
 6. **the confirm probe core-dumps after printing its ok verdict** — a
    daemon thread still owned stdin at interpreter shutdown; the probe
    now leaves via `os._exit(0)` once the verdict line is out.
+
+## 14. v17 fixes — the 2026-12-30 verify run (39/40, scene driver, 5b)
+
+Symptoms and their fixes, from the live `39/40 + 6e scroll/combo` run:
+
+1. **e2e `app.mic-or-fallback-announced` FAIL** — the app ran with
+   `--no-mic` and said NOTHING about it: the `mic=off` banner rides in
+   `convo.sys()`, and SYS is file-only (`_ECHO_TAGS` is
+   YOU/TOOL/ROUTE/ERR — the terminal never shows it). The OFF case now
+   announces its own lane on the terminal
+   (`[mic] mic=off — terminal input only`), exactly like the
+   on/unavailable cases; the e2e check greps `[mic]`/`listening`/
+   `mic=off` and now passes.
+2. **verify 5b `HTTP 500 XML syntax error ... element <function>
+   closed by </parameter>`** — qwen3.5:2b mis-nests its own XML tool
+   call and Ollama's SERVER-side Go parser refuses the whole request.
+   The agent has had the v13 raw-mode retry for exactly this since
+   2026-12-28 (no `tools` on the wire, the manifest rides in the
+   system prompt, tolerant client-side extraction) — but verify 5b did
+   the request WITHOUT the retry, so the probe died on the model's
+   output instead of judging the payload. 5b now runs the same
+   production retry: a tool-parse 500 is answered on the raw lane and
+   reported `ok ... raw-mode retry lane`; HTTP 400 (real context
+   overflow) still fails the check with the num_ctx hint.
+3. **6e scroll `vadjustment 0.0 -> 0.0: the list never moved`** — the
+   driver aimed the wheel at the "window center" computed from the
+   practice app's configure-event x/y — which GTK3 on Wayland reports
+   as (0,0). The computed point landed wherever (w/2, h/2) falls on
+   the REAL screen (over the radios), so the wheel scrolled nothing.
+   The driver now takes the LIST's own rectangle from the AT-SPI tree
+   (`item XX` rows, else the tree/table/list element, else geometry
+   fallback) — the registry's desktop coordinates are ground truth.
+4. **6e combo `new keyvals []: ctrl+a did not land`** — the click step
+   (a real pointer click, element and pixel lane alike) leaves
+   keyboard focus on the CHECKBOX, and ctrl+a reached the window but
+   not the entry. The practice app's state now reports `entry_focus`
+   (the true-state doctrine — read live at every event write), and the
+   driver sends ONE shift+tab (checkbox -> entry is the adjacent focus
+   link) before the chord. No shift+tab is ever sent when the entry
+   kept focus.
+5. **6e click flaky via `pixel@(219,14)`** — the practice app STILL
+   warned `Unable to open bus connection ... at-spi2-328D13/socket`
+   after v16's env drop, because the atk-bridge's `~/.cache/at-spi/
+   bus_<display>` cache survives registry restarts and re-sends fresh
+   apps to the dead socket. The driver now globs
+   `$XDG_RUNTIME_DIR/at-spi2-*/socket`, CONNECT-TESTS each candidate
+   (a dead file refuses; a missing dir cannot connect; only the live
+   registry accepts) and pins the winner as `AT_SPI_BUS_ADDRESS` — an
+   explicit env var wins over the cache, covering both the driver's
+   own libatspi and the spawned child. The tree then publishes and the
+   element lane does the click by name; the VLA pixel lane stays as
+   fallback.
+6. **6e verdict protocol** — run.py printed per-step details to
+   stdout BEFORE the verdict, so verify 6e's `case "$scene_probe" in
+   ok*` could never match even a green run (and the v16 drop notice
+   would have broken it too). stdout is now protocol-pure: the verdict
+   line first; every diagnostic (pin notice, per-step details) goes to
+   stderr, which verify.sh already discards.
