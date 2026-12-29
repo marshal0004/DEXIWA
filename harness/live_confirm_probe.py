@@ -182,8 +182,18 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    import os as _os
+
     try:
         main()
     except Exception as exc:  # noqa: BLE001 — the verdict protocol
         print(f"fail probe crashed: {type(exc).__name__}: {exc}")
-        raise SystemExit(0)  # the verdict line above is the failure report
+    finally:
+        # v16 (the user's box, 2026-12-29): the probe holds the harness
+        # thread + Qt app threads; at interpreter shutdown a daemon
+        # thread still owned <stdin> and Python died with
+        # "Fatal Python error: _enter_buffered_busy ... (core dumped)"
+        # AFTER printing the ok verdict. The verdict line is the whole
+        # protocol -- leave before the interpreter tries to lock stdin.
+        sys.stdout.flush()
+        _os._exit(0)

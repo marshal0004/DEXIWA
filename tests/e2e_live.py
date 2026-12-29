@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 import wave
+from contextlib import suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -261,10 +262,14 @@ def _gui_stage() -> int:
             # the explicit "spoken" event (localdive response.audio.stopped)
             # with the tick settle as the opensky guarded safety net.
             # v15: the property is "the lane RELEASES within a bound", not
-            # "it is released at exactly t=6.6 s" — the old one-instant
-            # assert raced the 4 s bubble window (any single timer lag of
-            # 300 ms flipped it; the 2026-12-29 sandbox flake). Poll for
-            # up to 2.5 s, localdive's wait_for doctrine.
+            # "it is released at exactly t=6.6 s" — poll, localdive's
+            # wait_for doctrine.
+            # v16: the poll must TURN THE EVENT LOOP (processEvents) —
+            # a sleep-only poll never lets the settle event be delivered,
+            # so a slow box pinned the lane at "speaking" for the whole
+            # 2.5 s bound (2026-12-29 sandbox flake #2).
+            from PyQt6.QtCore import QCoreApplication
+
             def released():
                 return (not cat_busy(cat._listening_on, cat._thinking_on,
                                      cat.bubble_until, time.monotonic())
@@ -276,7 +281,8 @@ def _gui_stage() -> int:
                 if released():
                     got = True
                     break
-                time.sleep(0.08)
+                QCoreApplication.processEvents()
+                time.sleep(0.05)
             check("gui.busy-released-after-speaking", got,
                   f"lane={cat.island.lane}")
             cat.strolls.s.next_at = time.monotonic() - 1  # poke: walk now
@@ -284,7 +290,21 @@ def _gui_stage() -> int:
 
         def t_7600():
             cat = state["cat"]
-            check("gui.stroll-moved-window", cat.x() != state["x0"],
+            # v16: the walk is on a stroll timer the poke just armed — poll
+            # (event loop turning) for the window to actually move inside a
+            # bound, not one instant after a busy-poll that may have just
+            # blocked the loop for seconds (2026-12-29: `x 540 -> 540`).
+            from PyQt6.QtCore import QCoreApplication
+
+            deadline = time.monotonic() + 2.5
+            got = False
+            while time.monotonic() < deadline:
+                if cat.x() != state["x0"]:
+                    got = True
+                    break
+                QCoreApplication.processEvents()
+                time.sleep(0.05)
+            check("gui.stroll-moved-window", got,
                   f"x {state['x0']} -> {cat.x()}")
             cat.strolls.pause(time.monotonic())  # dexter's stay-put rule
             cat.behaviors.calm_since = time.monotonic() - 100  # calm, eligible
@@ -292,9 +312,23 @@ def _gui_stage() -> int:
 
         def t_8300():
             cat = state["cat"]
-            check("gui.ambient-life-fired",
-                  cat.player.current and cat.player.current.startswith("amb-"),
-                  cat.player.current)
+            # v16: a one-instant assert raced the ambient scheduler (the
+            # 2026-12-29 flakes: "idle" in the sandbox, "walk-left" on the
+            # user's real box -- the stroll clip still owning the player).
+            # The poke set next_ambient_at=now; poll with the event loop
+            # turning so the scheduler's tick can fire inside the wait,
+            # the same localdive wait_for doctrine as the busy check above.
+            from PyQt6.QtCore import QCoreApplication
+
+            deadline = time.monotonic() + 2.5
+            got = False
+            while time.monotonic() < deadline:
+                if (cat.player.current or "").startswith("amb-"):
+                    got = True
+                    break
+                QCoreApplication.processEvents()
+                time.sleep(0.05)
+            check("gui.ambient-life-fired", got, cat.player.current)
             ARTIFACTS.mkdir(exist_ok=True)
             cat.grab().save(str(ARTIFACTS / "cat.png"))
             state["island"].grab().save(str(ARTIFACTS / "island.png"))
@@ -315,22 +349,55 @@ def _gui_stage() -> int:
     return run_gui(None, StubCfg(), use_mic=False)
 
 
+def _spawn_xvfb(base: int = 57) -> tuple[subprocess.Popen | None, str | None]:
+    """A PRIVATE display for a hermetic e2e stage (scans base..base+9).
+
+    v16 (live 2026-12-29, the user's Arch box): GNOME Wayland exports
+    DISPLAY for XWayland, and the old `if os.environ.get("DISPLAY")`
+    shortcut ran the GUI stage ON THE REAL DESKTOP -- a window manager
+    (mutter) refuses client move() (the stroll check read `x 860 -> 860`),
+    compositing slows the frame loop, and single-instant checks flipped
+    (busy/ambient). e2e stages now ALWAYS drive a private Xvfb unless
+    DEXIWA_E2E_REAL_DISPLAY=1 explicitly opts in.
+    """
+    if not Path("/usr/bin/Xvfb").is_file():
+        return None, None
+    for n in range(base, base + 10):
+        if Path(f"/tmp/.X{n}-lock").exists():
+            continue  # stale or live server on this slot: take the next
+        try:
+            xvfb = subprocess.Popen(
+                ["Xvfb", f":{n}", "-screen", "0", "1280x800x24",
+                 "-nolisten", "tcp"])
+        except Exception:
+            continue
+        time.sleep(1.0)
+        if xvfb.poll() is None:
+            return xvfb, f":{n}"
+        with suppress(Exception):
+            xvfb.terminate()
+    return None, None
+
+
 def e2e_gui() -> None:
     print("\n== stage gui: the body (real Qt under Xvfb, xcb platform) ==")
-    if os.environ.get("DISPLAY"):
-        _gui_stage()
+    if (os.environ.get("DEXIWA_E2E_REAL_DISPLAY") == "1"
+            and os.environ.get("DISPLAY")):
+        _gui_stage()  # explicit opt-in: drive the user's real desktop
         return
-    if not Path("/usr/bin/Xvfb").is_file():
-        check("gui.xvfb-available", False, "/usr/bin/Xvfb missing")
+    xvfb, display = _spawn_xvfb(57)
+    if display is None:
+        check("gui.xvfb-available", False, "no free Xvfb display")
         return
-    import subprocess
-
-    xvfb = subprocess.Popen(["Xvfb", ":57", "-screen", "0", "1280x800x24",
-                             "-nolisten", "tcp"])
+    old = os.environ.get("DISPLAY")
     try:
-        os.environ["DISPLAY"] = ":57"
+        os.environ["DISPLAY"] = display
         _gui_stage()
     finally:
+        if old is not None:
+            os.environ["DISPLAY"] = old
+        else:
+            os.environ.pop("DISPLAY", None)
         xvfb.terminate()
         xvfb.wait()
 
@@ -432,7 +499,17 @@ def e2e_app() -> None:
     """The WHOLE app wired up: python -m dexiwa.main under Xvfb, real piper
     TTS audio, the harness as the Ollama brain, terminal input through a
     pty. Proves startup -> greeting (spoken, wav written) -> typed turns
-    (smalltalk + tool loop) -> clean exit."""
+    (smalltalk + tool loop) -> clean exit.
+
+    v16 (live 2026-12-29, the user's box): run DIRECTLY (`python3
+    tests/e2e_live.py`, without verify.sh's `env -u` scrub) the stage
+    inherited ./keys.env -- the brain turns left for the cloud chain
+    (groq 403 / google 400) and only 1 of 3 harness requests happened.
+    Hermetic by construction now: every cloud key is stripped from the
+    app's env, DEXIWA_KEYS_ENV pins the empty /dev/null so main.py's
+    loader never falls through to ./keys.env, and --no-mic keeps the
+    LIVE microphone out of a deterministic stage (the 2026-12-29 run
+    heard a cough and injected a noise turn mid-app)."""
     print("\n== stage app: the whole cat, wired (real TTS + harness brain) ==")
     import signal
     import subprocess
@@ -445,23 +522,41 @@ def e2e_app() -> None:
     env = dict(os.environ)
     env.update({"OLLAMA_HOST": url, "QT_QPA_PLATFORM": "xcb",
                  "DEXIWA_HOME": tempfile.mkdtemp(prefix="dexiwa-e2e-app-")})
+    # v16: hermetic against the cloud chain, whatever shell we came from
+    for key in ("GROQ_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY",
+                "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID",
+                "OPENROUTER_API_KEY", "GLM_API_KEY", "ZHIPU_API_KEY",
+                "MINIMAX_API_KEY", "DEXIWA_CLOUD_URL", "DEXIWA_CLOUD_KEY",
+                "DEXIWA_CLOUD_MODEL"):
+        env.pop(key, None)
+    # first-found-wins loader: pin an EMPTY REGULAR file (Path.is_file()
+    # is False for /dev/null -- the device fooled v16's first draft and
+    # the loader fell through to ./keys.env, re-leaking the cloud keys)
+    # so ./keys.env and ~/.config/dexiwa/keys.env are never even read.
+    empty_keys = tempfile.NamedTemporaryFile(
+        prefix="dexiwa-e2e-empty-keys-", delete=False)
+    empty_keys.close()
+    env["DEXIWA_KEYS_ENV"] = empty_keys.name
+    if os.environ.get("DEXIWA_E2E_REAL_DISPLAY") != "1":
+        xvfb, display = _spawn_xvfb(58)
+        if display is not None:
+            env["DISPLAY"] = display
     if not env.get("DISPLAY"):
         if Path("/usr/bin/Xvfb").is_file():
-            xvfb = subprocess.Popen(["Xvfb", ":58", "-screen", "0",
-                                     "1280x800x24", "-nolisten", "tcp"])
-            env["DISPLAY"] = ":58"
-            time.sleep(1.0)
-        else:
-            check("app.xvfb-available", False, "no DISPLAY and no Xvfb")
+            check("app.xvfb-available", False, "no Xvfb display could spawn")
             srv.shutdown()
             return
+        check("app.xvfb-available", False, "no DISPLAY and no Xvfb")
+        srv.shutdown()
+        return
 
     wav = Path("/tmp/dexiwa_tts.wav")
     wav.unlink(missing_ok=True)
     before = len(rec.requests)
     try:
         p = subprocess.Popen(
-            ["script", "-qec", f"{sys.executable} -m dexiwa.main", "/dev/null"],
+            ["script", "-qec", f"{sys.executable} -m dexiwa.main --no-mic",
+             "/dev/null"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, cwd=str(ROOT), env=env)
         time.sleep(6)  # startup: voice ensured, GUI up, greeting spoken
@@ -481,6 +576,8 @@ def e2e_app() -> None:
         if xvfb is not None:
             xvfb.terminate()
             xvfb.wait()
+        with suppress(Exception):
+            Path(empty_keys.name).unlink(missing_ok=True)
         srv.shutdown()
 
     low = out.lower()
@@ -494,7 +591,7 @@ def e2e_app() -> None:
     check("app.brain-turns-served", len(rec.requests) - before == 3,
           f"{len(rec.requests) - before} ollama requests (router + 2 brain)")
     check("app.mic-or-fallback-announced",
-          "[mic]" in low or "listening" in low)
+          "[mic]" in low or "listening" in low or "mic=off" in low)
     # the app's own latency log proves the tool round really dispatched
     import json as _json
 

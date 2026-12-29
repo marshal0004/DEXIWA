@@ -401,44 +401,114 @@ class _CloudFailure(OllamaError):
         self.cooldown_s = cooldown_s
 
 
+#: The only keys a strict OpenAI-compat endpoint accepts on a message.
+#: Ollama-shaped extras (tool_name, images, thinking, model refs) must be
+#: dropped or the strict providers (Google AI Studio) answer
+#: HTTP 400 "INVALID_ARGUMENT".
+_OPENAI_MSG_KEYS = frozenset(
+    {"role", "content", "tool_calls", "tool_call_id", "name"})
+
+
+def _fix_tool_call(call: dict, idx: int) -> dict:
+    """One tool_call -> strict OpenAI shape.
+
+    Ollama's reply carries no ``id`` (and no ``type``) on tool calls --
+    optional for Ollama, REQUIRED by the OpenAI spec and enforced by
+    Google's compat layer with a 400. Synthesize a stable id
+    (``call_<n>_<idx>``) so the tool message can reference it back.
+    """
+    call = dict(call)
+    fn = call.get("function")
+    if isinstance(fn, dict):
+        fn = dict(fn)
+        args = fn.get("arguments")
+        if isinstance(args, (dict, list)):
+            fn["arguments"] = json.dumps(args, ensure_ascii=False)
+        elif not isinstance(args, str):
+            fn["arguments"] = json.dumps(args or {})
+        fn.setdefault("name", "")
+        fn["name"] = str(fn["name"])
+        call["function"] = fn
+    else:
+        call["function"] = {"name": str(call.get("name", "")),
+                            "arguments": "{}"}
+    cid = str(call.get("id") or "").strip()
+    call["id"] = cid or f"call_{idx}"
+    call["type"] = str(call.get("type") or "function")
+    return {"id": call["id"], "type": call["type"],
+            "function": {"name": call["function"]["name"],
+                         "arguments": call["function"]["arguments"]}}
+
+
 def _sanitize_openai_history(messages: list[dict]) -> list[dict]:
     """Normalize an Ollama-shaped chat history into STRICT OpenAI JSON.
 
     v13.1 F1 (live fix 2026-12-28): local Ollama happily echoes back what
-    it produced — tool_calls.function.arguments as a dict and content as
-    dict/list — but the strict cloud providers (Google AI Studio,
+    it produced -- tool_calls.function.arguments as a dict and content as
+    dict/list -- but the strict cloud providers (Google AI Studio,
     Cloudflare Workers AI) reject those in the NEXT request with
     HTTP 400 "... Value is not a string ...": the agent's replayed
-    history killed every following cloud turn. Normalize a COPY:
-    - tool_calls[].function.arguments dict/list -> JSON text
+    history killed every following cloud turn.
+
+    v16 (live fix 2026-12-29, the user's box): the SECOND round of a
+    cloud tool turn died with Google "HTTP 400 INVALID_ARGUMENT" -- round
+    1 ([system, user]) was fine, round 2 added the tool round-trip and
+    Google's OpenAI-compat layer enforces what Ollama never sends:
+    (a) every tool_call needs ``id`` + ``type: "function"``;
+    (b) every role:"tool" message needs ``tool_call_id`` matching the
+        assistant call it answers -- the agent appends tool results with
+        only Ollama's ``tool_name`` field;
+    (c) only the OpenAI message keys may ride along -- ``tool_name``,
+        ``images`` etc. are rejected as unknown fields.
+
+    Normalization (a COPY; the caller-owned history that Ollama keeps
+    using is never mutated -- the agent's local state stays exactly what
+    it produced):
+    - tool_calls[]: id/type/function{name, arguments-as-JSON-string}
+    - role:"tool": tool_call_id paired in order to the assistant's calls
+      before it, content forced to a string
     - content dict/list -> JSON text (string content passes through)
-    Returns a NEW list of NEW dicts; the caller-owned history that
-    Ollama keeps using is never mutated (the agent's local state must
-    stay exactly what it produced).
+    - non-OpenAI keys dropped
     """
     out: list[dict] = []
+    pending_ids: list[str] = []          # ids the assistant just offered
+    call_n = 0
     for m in messages:
         m = dict(m)
+        role = str(m.get("role") or "")
         calls = m.get("tool_calls")
-        if isinstance(calls, list):
-            fixed_calls = []
+        if isinstance(calls, list) and calls:
+            fixed = []
             for c in calls:
-                if not isinstance(c, dict):
-                    fixed_calls.append(c)
-                    continue
-                c = dict(c)
-                fn = c.get("function")
-                if isinstance(fn, dict):
-                    fn = dict(fn)
-                    args = fn.get("arguments")
-                    if isinstance(args, (dict, list)):
-                        fn["arguments"] = json.dumps(args, ensure_ascii=False)
-                    c["function"] = fn
-                fixed_calls.append(c)
-            m["tool_calls"] = fixed_calls
-        content = m.get("content")
-        if isinstance(content, (dict, list)):
-            m["content"] = json.dumps(content, ensure_ascii=False)
+                if isinstance(c, dict):
+                    call_n += 1
+                    fixed.append(_fix_tool_call(c, call_n))
+            m["tool_calls"] = fixed
+            pending_ids = [c["id"] for c in fixed]
+            content = m.get("content")
+            if content is None or content == "":
+                m.pop("content", None)   # tool-call turns carry no text
+        elif "tool_calls" in m:
+            m.pop("tool_calls", None)     # [] or non-list: not a call
+            pending_ids = []
+        if role == "tool":
+            # answer the next outstanding call in order (OpenAI pairing)
+            if not str(m.get("tool_call_id") or "").strip():
+                cid = pending_ids.pop(0) if pending_ids else \
+                    f"call_{call_n}"
+                m["tool_call_id"] = cid
+            content = m.get("content")
+            if not isinstance(content, str):
+                m["content"] = json.dumps(content, ensure_ascii=False) \
+                    if isinstance(content, (dict, list)) else str(content)
+        else:
+            content = m.get("content")
+            if isinstance(content, (dict, list)):
+                m["content"] = json.dumps(content, ensure_ascii=False)
+            elif content is not None and not isinstance(content, str):
+                m["content"] = str(content)
+        # strict providers reject unknown fields on the message
+        m = {k: v for k, v in m.items() if k in _OPENAI_MSG_KEYS}
         out.append(m)
     return out
 

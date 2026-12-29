@@ -339,3 +339,49 @@ without any guesswork. The file is gitignored; delete it any time.
   but is deliberately NOT wired into foreground verb tools: your voice
   command IS your hand, and the cat must not wait 3 s for you to stop
   typing before obeying "click there".
+
+## 13. v16 fixes — the 2026-12-29 verify run (cloud, at-spi, e2e)
+
+Symptoms and their fixes, from the live `34/40` run:
+
+1. **`[brain] groq failed: HTTP 403: error code 1010`** — Cloudflare
+   bans your ISP/IP for groq.com before auth. Not a DEXIWA bug; the
+   v10 chain fails over to google automatically. Change network (VPN /
+   hotspot) if you want groq back, or keep google first.
+2. **`[brain] google failed: HTTP 400 INVALID_ARGUMENT` on the round
+   AFTER a tool ran** — the replayed tool history lacked OpenAI's
+   required `tool_call.id` / `role:"tool".tool_call_id` pairing and
+   carried Ollama-only fields (`tool_name`). v16's
+   `_sanitize_openai_history` now normalizes the full round-trip
+   (ids synthesized + paired in order, `type:"function"`, strict
+   message keys, string tool content) — pull and the second round
+   goes through.
+3. **`AT-SPI: Unable to open bus connection ... No such file or
+   directory` + the scene driver's `no element matches 'Enable sync'`**
+   — your login session exported an `AT_SPI_BUS_ADDRESS` that points
+   at a socket from a PREVIOUS at-spi registry (it restarted; the env
+   var never updates). Two v16 repairs: the live app and the scene
+   driver both drop a dead address and re-query `org.a11y.Bus` over
+   DBus before connecting, and the scene driver's click step now falls
+   back to the VLA pixel lane (UI-TARS grounding + portal click) when
+   the element lane still can't see the target — keep llama-server up
+   for that lane. Manual check: `busctl --user call org.a11y.Bus
+   /org/a11y/bus org.a11y.Bus GetAddress`.
+4. **e2e gui fails (`busy`, `stroll`, `ambient`) only when run from
+   your real desktop** — GNOME Wayland exports `DISPLAY` for XWayland,
+   and the old GUI stage reused it: mutter refuses client `move()`
+   (the stroll read `x 860 -> 860`) and compositing jitter flips the
+   timing checks. The stage now ALWAYS drives a private Xvfb
+   (`DEXIWA_E2E_REAL_DISPLAY=1` opts into the real display), and the
+   busy/stroll/ambient checks poll with the event loop turning
+   instead of asserting at one instant.
+5. **e2e app stage counts wrong brain turns / heard coughs** — running
+   `python3 tests/e2e_live.py` by hand loaded `./keys.env` and the app
+   left for the cloud (only 1 of 3 harness requests) while the LIVE
+   microphone injected a noise turn. The stage is hermetic by
+   construction now: cloud keys stripped, an empty regular file pinned
+   as `DEXIWA_KEYS_ENV` (a `/dev/null` pin was silently skipped — not a
+   regular file!), and `--no-mic` for the app subprocess.
+6. **the confirm probe core-dumps after printing its ok verdict** — a
+   daemon thread still owned stdin at interpreter shutdown; the probe
+   now leaves via `os._exit(0)` once the verdict line is out.

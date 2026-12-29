@@ -56,6 +56,7 @@ case that defeats it.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import unicodedata
@@ -424,6 +425,26 @@ _BINDING_MODULES: list[Any] = []
 _BINDING_TRIED = False
 
 
+def drop_dead_atspi_env() -> bool:
+    """v16 (live 2026-12-29, the user's Arch box): a login session can
+    outlive the registry it named. GNOME exports AT_SPI_BUS_ADDRESS at
+    login; when at-spi-bus-launcher restarts, the socket moves and every
+    new client (our element lane, a freshly spawned GTK app) fails with
+    ``AT-SPI: Unable to open bus connection ... No such file or
+    directory`` and NEVER registers -- the a11y tree then shows no
+    elements from the app we need. A dead address is dropped once so
+    the C lib re-queries org.a11y.Bus over DBus (the live address).
+    Returns True when the env was repaired."""
+    addr = os.environ.get("AT_SPI_BUS_ADDRESS") or ""
+    if not addr or "unix:path=" not in addr:
+        return False
+    path = addr.split("unix:path=", 1)[1].split(",", 1)[0]
+    if path and not os.path.exists(path):
+        os.environ.pop("AT_SPI_BUS_ADDRESS", None)
+        return True
+    return False
+
+
 def _try_bindings() -> list[Any]:
     """Import pyatspi and/or gi.Atspi once; [] when neither is present."""
     global _BINDING_TRIED, _BINDING_MODULES
@@ -500,6 +521,7 @@ class _Bus:
 
 
 def _real_bus() -> Optional[_Bus]:
+    drop_dead_atspi_env()   # v16: a stale socket address masquerades as "no bus"
     modules = _try_bindings()
     if not modules:
         return None

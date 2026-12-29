@@ -114,13 +114,18 @@ def atspi_value(hand, needle: str, role: str = "edit") -> str | None:
 
 def run_scene(act, hand, state: Callable[[], dict],
               settle: Callable[[str], dict] = lambda doing: {"settle": "off"},
-              sleep: Callable[[float], None] = lambda s: None) -> dict:
+              sleep: Callable[[float], None] = lambda s: None,
+              pixel_fallback: bool = False) -> dict:
     """Drive the four verb steps against the live scene. Never raises;
     returns {step: bool, detail} for every step plus 'via' and 'atspi'.
 
     act : the production actuator (type_text / press_keys / scroll)
     hand: the production AT-SPI hands, or None (the state file still
           witnesses every step; the tree diff degrades to skipped).
+    pixel_fallback: opt-in (the live driver passes True; the hermetic
+          unit tests stay offline): when the element lane can't click,
+          the VLA pixel lane (UI-TARS grounding + portal click) retries
+          once -- production paths only, never from the pytest run.
     """
     out: dict[str, object] = {"via": getattr(
         getattr(act, "backend", None), "name", "?")}
@@ -148,13 +153,42 @@ def run_scene(act, hand, state: Callable[[], dict],
 
     # ---- step CLICK: the checkbox through the ELEMENT lane ----
     sync0 = bool(state().get("sync"))
+    click_via = "element"
     try:
         if hand is None:
             raise RuntimeError("no AT-SPI hands on this box")
         hand.click("Enable sync")
     except Exception as exc:
-        out["click"] = f"fail (element lane: {str(exc)[:120]})"
-        return out
+        if not pixel_fallback:
+            out["click"] = f"fail (element lane: {str(exc)[:120]})"
+            return out
+        # v16 pixel-lane fallback (the production paths, not a hack): when
+        # the element lane can't see the checkbox -- an app that never
+        # registered its tree, or the element is nameless -- the VLA lane
+        # is exactly what the island falls back to: UI-TARS grounds the
+        # target in a real screenshot, the portal actuator clicks. Same
+        # contract: the state file must still witness the toggle.
+        try:
+            from dexiwa.config import get_config
+            from dexiwa.platform.uitars import (
+                UITarsError, UITarsHand, uitars_available)
+
+            cfg = get_config()
+            url = str(cfg.uitars_url)
+            if not uitars_available(url):
+                raise RuntimeError(f"llama-server down at {url} (start it "
+                                   "for the pixel lane; see TESTING.md)")
+            vla = UITarsHand(url, model=str(cfg.uitars_model), hands=act)
+            point = vla.locate("the Enable sync checkbox")
+            if not point.found:
+                raise UITarsError(f"not_found: {point.note or 'Enable sync'}")
+            vla.click(point.x, point.y)
+            click_via = f"pixel@({point.x},{point.y})"
+        except Exception as exc2:
+            out["click"] = (f"fail (element lane: {str(exc)[:100]}; "
+                            f"pixel lane: {str(exc2)[:100]})")
+            return out
+    out["click_via"] = click_via
     sleep(0.2)
     settle("scene click")
     s = state()
@@ -206,7 +240,8 @@ def verdict_from(scene: dict) -> str:
     steps = ["type", "click", "scroll", "combo"]
     if all(isinstance(scene.get(s), bool) and scene[s] for s in steps):
         return (f"ok scene proven: type+click+scroll+combo "
-                f"via={scene.get('via')} atspi={scene.get('atspi')}")
+                f"via={scene.get('via')} atspi={scene.get('atspi')} "
+                f"click_via={scene.get('click_via', 'element')}")
     for s in steps:
         v = scene.get(s)
         if v is not True:
@@ -218,6 +253,17 @@ def main() -> None:
     if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
         print("no-display (headless box: no WAYLAND_DISPLAY/DISPLAY)")
         return
+    # v16 (the user's box, 2026-12-29): a stale login-session
+    # AT_SPI_BUS_ADDRESS pointed at a dead socket -- the practice GTK app
+    # never registered ("Unable to open bus connection") and the element
+    # lane answered 'no element matches Enable sync'. Drop it BEFORE any
+    # atspi use and BEFORE the app spawns (the child inherits the repaired
+    # env, so it re-queries org.a11y.Bus and lands on the live registry).
+    from dexiwa.platform.atspi import drop_dead_atspi_env
+
+    if drop_dead_atspi_env():
+        print("[atspi] stale AT_SPI_BUS_ADDRESS dropped (dead socket; "
+              "re-querying org.a11y.Bus for the live registry)")
     try:
         import gi
 
@@ -280,7 +326,8 @@ def main() -> None:
             pass  # the first TYPE step still proves focus-by-typing
 
         scene = run_scene(act, hand, state,
-                          settle=settle_after_action)
+                          settle=settle_after_action,
+                          pixel_fallback=True)
         for k, v in scene.items():
             print(f"  {k}: {v}")
         print(verdict_from(scene))

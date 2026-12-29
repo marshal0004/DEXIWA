@@ -231,6 +231,11 @@ nothing else was touched, and the production paths did it.
 | clicks land nowhere on a native app | the app must be started AFTER toolkit-accessibility went on |
 | voice sounds late | first-run downloads (63 MB piper + 207 MB whisper); later runs are instant |
 | `DEXIWA_SETTLE=off` | the settle-loop kill switch if you ever need raw latency |
+| `[brain] groq failed: HTTP 403 error code 1010` | Cloudflare is blocking your IP for groq.com — not a DEXIWA bug; the chain fails over to google automatically. Use another network/VPN for groq, or leave google first |
+| google 400 INVALID_ARGUMENT after a tool round | fixed in v16 (the replayed tool history now carries tool_call ids/ids pairing + strict OpenAI fields); `git pull` if you still see it |
+| `AT-SPI: Unable to open bus connection ... No such file or directory` | v16 auto-repairs it: a dead login-session AT_SPI_BUS_ADDRESS is dropped and re-queried via DBus (both the live app and the scene driver). If it persists: re-login, or `busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress` to confirm the live registry |
+| 6e `fail (element lane: ...; pixel lane: llama-server down)` | the element lane missed AND the VLA pixel lane had no llama-server: start llama-server (section 1) and rerun; the scene then clicks through UI-TARS grounding |
+| e2e gui/app stages on your real desktop | they always drive a PRIVATE Xvfb now (hermetic); set `DEXIWA_E2E_REAL_DISPLAY=1` only if you deliberately want the real display |
 
 ---
 

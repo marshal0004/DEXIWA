@@ -508,3 +508,105 @@ class TestRawModeRetry:
         res = agent.handle("do something")
         assert brain.calls == 1                     # NO raw retry for this error
         assert res.get("error")                    # the apology path kept
+
+
+# ---------------------------------------------------- v16: strict history --
+
+class TestSanitizeOpenaiHistory:
+    """The replayed-history normalizer (v13.1 F1 + v16).
+
+    Pins the exact live failure chain (2026-12-29, the user's box):
+    round 1 [system, user] was ACCEPTED by Google; round 2 replayed the
+    tool round-trip and Google's OpenAI-compat layer answered
+    HTTP 400 "INVALID_ARGUMENT" -- Ollama shapes that are legal locally
+    but rejected strictly: tool_calls without id/type, role:"tool"
+    without tool_call_id (only Ollama's tool_name), non-OpenAI message
+    keys riding along."""
+
+    @staticmethod
+    def _history():
+        # exactly what the agent's history holds after a tool round
+        return [
+            {"role": "system", "content": "you are a desktop cat"},
+            {"role": "user", "content": "please list the directory"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"function": {"name": "list_dir",
+                              "arguments": {"path": "."}}}]},
+            {"role": "tool", "content": {"ok": True, "entries": [".git"]},
+             "tool_name": "list_dir"},
+        ]
+
+    def test_tool_calls_get_id_and_type(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        out = s(self._history())
+        call = out[2]["tool_calls"][0]
+        assert call.get("id") and call.get("type") == "function"
+        assert call["function"]["arguments"] == '{"path": "."}'
+
+    def test_tool_message_gets_matching_tool_call_id(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        out = s(self._history())
+        assert out[3]["tool_call_id"] == out[2]["tool_calls"][0]["id"]
+
+    def test_multiple_calls_pair_in_order(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        hist = self._history()
+        hist[2]["tool_calls"] = [
+            {"function": {"name": "list_dir", "arguments": {}}},
+            {"function": {"name": "read_file",
+                          "arguments": {"path": "README.md"}}},
+        ]
+        hist.append({"role": "tool", "content": "ok", "tool_name": "read_file"})
+        out = s(hist)
+        ids = [c["id"] for c in out[2]["tool_calls"]]
+        assert out[3]["tool_call_id"] == ids[0]   # first tool -> first call
+        assert out[4]["tool_call_id"] == ids[1]   # second tool -> second call
+
+    def test_non_openai_keys_dropped(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        out = s(self._history())
+        for m in out:
+            assert set(m) <= {"role", "content", "tool_calls",
+                              "tool_call_id", "name"}, m
+
+    def test_tool_content_becomes_string(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        out = s(self._history())
+        assert isinstance(out[3]["content"], str)
+        assert ".git" in out[3]["content"]
+
+    def test_history_untouched(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        hist = self._history()
+        before = json.dumps(hist, sort_keys=True)
+        s(hist)
+        assert json.dumps(hist, sort_keys=True) == before  # never mutated
+
+    def test_plain_text_turns_pass_through(self):
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        hist = [{"role": "system", "content": "s"},
+                {"role": "user", "content": "hi"}]
+        assert s(hist) == hist
+
+    def test_agent_failure_steering_message_survives(self):
+        # the failed-call steering note the agent writes (string content,
+        # tool_name only) must still pair and stringify
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        hist = self._history()
+        hist[3] = {"role": "tool", "content": "list_dir already failed "
+                   "this turn. Re-calling it cannot change the outcome.",
+                   "tool_name": "list_dir"}
+        out = s(hist)
+        assert out[3]["tool_call_id"] == out[2]["tool_calls"][0]["id"]
+        assert isinstance(out[3]["content"], str)
+
+    def test_existing_ids_are_kept(self):
+        # google/openai replies already carry ids -- the pairing must
+        # honor them, not invent new ones
+        from dexiwa.brain_router import _sanitize_openai_history as s
+        hist = self._history()
+        hist[2]["tool_calls"][0]["id"] = "call_abc123"
+        hist[2]["tool_calls"][0]["type"] = "function"
+        out = s(hist)
+        assert out[2]["tool_calls"][0]["id"] == "call_abc123"
+        assert out[3]["tool_call_id"] == "call_abc123"

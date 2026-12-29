@@ -233,7 +233,14 @@ class TestLook:
         assert len(view.elements) == MAX_ELEMENTS
         assert view.truncated is True
 
-    def test_no_bus_refuses_with_fix_hint(self, act):
+    def test_no_bus_refuses_with_fix_hint(self, act, monkeypatch):
+        # v16 (live 2026-12-29, the user's Arch box): with real pyatspi
+        # bindings imported, _resolve_bus() LAZILY consults the live
+        # desktop and look() happily returns the real windows -- the test
+        # then depends on whatever is on screen. Hermetic now: force the
+        # resolution to fail exactly like a headless box and look() must
+        # Refuse with the a11y fix hint.
+        monkeypatch.setattr(A, "_real_bus", lambda: None)
         h = AtspiHands(actuator=act, bus=None, clock=lambda: 0.0)
         h._bus = None
         with pytest.raises(Refused) as err:
@@ -365,7 +372,22 @@ class TestAct:
 # purity + availability
 # ---------------------------------------------------------------------------
 
+def _bindings_importable() -> bool:
+    """Does THIS box have the pyatspi/gi a11y bindings? (Arch with
+    python-gobject: yes; the headless CI box: no.) find_spec -- never
+    an import: pyatspi import has side effects (registry connection)."""
+    import importlib.util
+
+    return importlib.util.find_spec("pyatspi") is not None \
+        or importlib.util.find_spec("gi") is not None
+
+
 class TestPurity:
+    @pytest.mark.skipif(
+        _bindings_importable(),
+        reason="this box HAS the a11y bindings — the no-bindings honesty "
+               "check is a headless-box contract (v16: the hardcoded False "
+               "failed live on an Arch box with python-gobject)")
     def test_imports_with_no_bindings(self):
         # this box has no pyatspi/gi: the module still imported (it did —
         # this file imports it at top) and reports honestly
@@ -392,3 +414,31 @@ class TestBindings:
             assert A._state_contains(node, "STATE_ACTIVE") is False
         finally:
             A._BINDING_MODULES = saved
+
+
+class TestDeadAtspiEnv:
+    """v16 drop_dead_atspi_env: the login-session address can outlive the
+    registry (the user's box: 'Unable to open bus connection ... No such
+    file or directory' -> no elements from freshly launched apps)."""
+
+    def test_dead_socket_address_is_dropped(self, monkeypatch):
+        monkeypatch.setenv("AT_SPI_BUS_ADDRESS",
+                           "unix:path=/run/user/1000/at-spi2-DEAD/socket")
+        assert A.drop_dead_atspi_env() is True
+        import os
+        assert "AT_SPI_BUS_ADDRESS" not in os.environ
+
+    def test_live_socket_address_is_kept(self, monkeypatch, tmp_path):
+        sock = tmp_path / "socket"
+        sock.write_text("")
+        monkeypatch.setenv("AT_SPI_BUS_ADDRESS",
+                           f"unix:path={sock},guid=abc")
+        assert A.drop_dead_atspi_env() is False
+        import os
+        assert os.environ["AT_SPI_BUS_ADDRESS"] == f"unix:path={sock},guid=abc"
+
+    def test_unset_or_foreign_address_is_untouched(self, monkeypatch):
+        monkeypatch.delenv("AT_SPI_BUS_ADDRESS", raising=False)
+        assert A.drop_dead_atspi_env() is False
+        monkeypatch.setenv("AT_SPI_BUS_ADDRESS", "tcp:host=1.2.3.4,port=1")
+        assert A.drop_dead_atspi_env() is False
