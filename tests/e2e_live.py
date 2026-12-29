@@ -387,7 +387,14 @@ def e2e_gui() -> None:
         return
     xvfb, display = _spawn_xvfb(57)
     if display is None:
-        check("gui.xvfb-available", False, "no free Xvfb display")
+        if os.environ.get("DISPLAY"):
+            # no Xvfb binary on this box (Arch: pacman -S xorg-server-xvfb)
+            # -- last resort: the real display, non-hermetic, told honestly
+            print("[warn] no Xvfb binary -- driving the REAL display "
+                  "(pacman -S xorg-server-xvfb makes the stage hermetic)")
+            _gui_stage()
+            return
+        check("gui.xvfb-available", False, "no Xvfb and no DISPLAY")
         return
     old = os.environ.get("DISPLAY")
     try:
@@ -541,11 +548,11 @@ def e2e_app() -> None:
         xvfb, display = _spawn_xvfb(58)
         if display is not None:
             env["DISPLAY"] = display
+        elif os.environ.get("DISPLAY"):
+            # no Xvfb binary: the real display as a last resort
+            print("[warn] no Xvfb binary -- the app will run on the REAL "
+                  "display (pacman -S xorg-server-xvfb for hermetic)")
     if not env.get("DISPLAY"):
-        if Path("/usr/bin/Xvfb").is_file():
-            check("app.xvfb-available", False, "no Xvfb display could spawn")
-            srv.shutdown()
-            return
         check("app.xvfb-available", False, "no DISPLAY and no Xvfb")
         srv.shutdown()
         return

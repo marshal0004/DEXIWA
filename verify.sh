@@ -503,6 +503,14 @@ STT="$HOME/.cache/dexiwa/models/stt-whisper-base/.complete"
     || echo "[..] whisper-base (207 MB) will auto-download on first run"
 
 echo "== 8. LIVE end-to-end (real models; downloads on first run) =="
+# v16: the e2e gui/app stages drive a PRIVATE Xvfb (a real-display run
+# is non-hermetic -- mutter refuses client move() and flips the timing
+# checks). No Xvfb binary -> print the one-line install hint now.
+if [ ! -x /usr/bin/Xvfb ] && command -v pacman >/dev/null 2>&1; then
+  echo "[install] xorg-server-xvfb recommended for the hermetic e2e stages:"
+  echo "            sudo pacman -S xorg-server-xvfb   (or the stages fall"
+  echo "            back to your real display, non-hermetic)"
+fi
 # v13.1 F4: HERMETIC for the cloud env — the e2e stages below verify the
 # LOCAL stack (ollama contract, GUI, voice). If the user's shell exports
 # GROQ_API_KEY etc, the harness used to route through the cloud chain and
