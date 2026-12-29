@@ -5,8 +5,8 @@ desktop, with a Jiwa-style agent loop for full computer control. No cloud,
 no API keys, no streaming — everything runs on your machine.
 
 ```
-     qwen3.5:2b  (planner brain AND eyes, Ollama)   Dexter-1-0.8B (VLA hands,
-     ws://127.0.0.1:8765/ws — DeskDive engine/dexter worker)
+     qwen3.5:2b  (planner brain AND eyes, Ollama)   UI-TARS-2B (VLA pixel hand,
+     http://127.0.0.1:8080 — llama-server, click by screenshot)
           ↑↓  tool calls
    agent loop  ↔  20 tools (apps, mouse, keys, windows, files, shell, volume, vision)
           ↑                          ↑
@@ -34,10 +34,20 @@ no API keys, no streaming — everything runs on your machine.
 
 ```bash
 ./setup.sh          # installs system tools + pip deps + suggests ollama pulls
-pip install -e '.[dexter]' # websockets+msgpack: the Dexter-1 v106 hands client
 python -m dexiwa.main --check   # all green = ready
 bash verify.sh             # full chain: curl + unit + live E2E
 ```
+
+**How to actually test it — voice, typing, clicking, scrolling, full
+computer control, step by step with the exact phrases: read
+[TESTING.md](TESTING.md).**
+
+The status island (v15, the pill at the top of the screen) is the live
+test instrument: amber LISTENING with a dancing wave and VU meter,
+periwinkle THINKING with pulsing dots, green ON IT with a progress arc,
+purple SAYING with equalizer bars — and a **CONFIRM bar with YES/NO
+chips** for dangerous actions (answered by click, voice or terminal,
+auto-No at a 30 s drain).
 
 ### The brain — cloud (v10, 0 GB) or local (v9)
 
@@ -53,8 +63,7 @@ export GOOGLE_API_KEY="..."   # aistudio.google.com — gemini-2.0-flash (sees i
 No keys set = the local v9 behavior (qwen3.5:2b on Ollama):
 
 ```bash
-ollama pull qwen3.5:2b     # the planner brain+eyes model (local mode)
-ollama pull qwen3.5:0.8b  # optional fast router
+ollama pull qwen3.5:2b     # brain + eyes + router in ONE model (local mode)
 ```
 
 Cloud mode needs ZERO brain disk — you can `ollama rm` the local models
@@ -65,15 +74,27 @@ and keep the ~3 GB. Per-provider model overrides: `GROQ_MODEL`,
 `brain_providers` config field (e.g. "groq,google,local"). Keys live in
 env vars only, never in config.json.
 
-### The Dexter-1 hands (v9)
+### The VLA hands (v12.4 — UI-TARS-2B via llama-server)
 
-The cat's precise pointer control runs as a separate worker: clone
-[DeskDive](https://github.com/lymvista/DeskDive), build the venv in
-`engine/dexter`, then `python -m deskdive_dexter --model-dir <snapshot>
---device cuda:0` — it serves the v106 protocol at ws://127.0.0.1:8765/ws
-(health: http://127.0.0.1:8765/healthz). qwen3.5:2b plans, Dexter-1-0.8B
-drives the pointer. Without the worker the cat falls back to the
-portal/ydotool hands.
+The cat's pixel-accurate pointer control: serve UI-TARS-2B (GGUF +
+mmproj) with llama-server on :8080 — the `uitars_click` tool
+screenshot-grounds the target and clicks the pixel through the portal.
+Start it BEFORE dexiwa, with the llama.cpp #16842 law honored:
+
+```bash
+llama-server -m UI-TARS-2B-Q4_K_M.gguf --mmproj mmproj.gguf \
+    --port 8080 --image-min-tokens 1024 --image-max-tokens 1536
+```
+
+verify.sh 6d self-tests it with two targets at known positions and
+requires <= 60 px accuracy (a `clipped` verdict means the frames got
+resized — restart with the flags above). Without llama-server the cat
+falls back to the element hands + portal/ydotool.
+
+(The v9 Dexter-1-0.8B worker — DeskDive `engine/dexter` on
+ws://127.0.0.1:8765/ws — still works via `dexter_url` if you host it;
+the UI-TARS island replaced it as the default: 4 GB VRAM, one binary,
+no 11.5 GB venv.)
 
 **Disk reality (measured):** the worker venv needs ~7 GB (torch 2.10 CUDA
 stack) + 4.4 GB model = ~11.5 GB steady. If you don't have that:
@@ -260,6 +281,6 @@ original Dexter project.
 - STT: whisper-base decodes a short command in well under a second on CPU
 - First-try click precision: ~80-90% on simple screens (verify-retry loop
   improves this)
-- Dexter-1 VLA steps: a 4090 does ~200 ms/frame; expect ~0.5-1 s/frame on
-  the RTX 2050 — click/scroll tasks work, fast gesture sequences may
-  drop frames
+- UI-TARS VLA steps: expect ~0.5-1 s/frame on the RTX 2050 (4 GB VRAM,
+  Q4 quant) — click/scroll tasks work; the element hands stay faster when
+  a named control exists

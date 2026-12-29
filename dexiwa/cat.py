@@ -375,67 +375,268 @@ def draw_bubble(p, window_width: int, text: str):
     p.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), shown)
 
 
+def _hex_soft(p, cx: float, cy: float, r: float, color, alpha: int):
+    """One additive glow blob (caller must be inside a save/restore block)."""
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor, QPen, QRadialGradient
+
+    grad = QRadialGradient(cx, cy, max(1.0, r))
+    grad.setColorAt(0.0, QColor(color[0], color[1], color[2], alpha))
+    grad.setColorAt(1.0, QColor(color[0], color[1], color[2], 0))
+    p.setPen(QPen(Qt.PenStyle.NoPen))
+    p.setBrush(grad)
+    p.drawEllipse(int(cx - r), int(cy - r), int(2 * r), int(2 * r))
+
+
 def draw_island(p, w: int, h: int, lines: list[str],
-                 accent: tuple = (124, 148, 255), level: float = 0.0,
-                 phase: float = 0.0):
-    """Paint the top-bar status island — v11 glass edition.
+                accent: tuple = (124, 148, 255), level: float = 0.0,
+                phase: float = 0.0, lane: str | None = None,
+                label: str | None = None, progress: float | None = None,
+                confirm: dict | None = None) -> dict:
+    """Paint the top-bar status island - v15 aurora edition.
 
     Module-level so tests can call it headlessly, like draw_bubble. The
-    v4 pill was one flat violet rectangle; this one borrows the reference
-    apps' HUD discipline (DeskDive HUD, divemakeup LiveBar, Freefall's
-    pill): a gradient glass pill with a LANE-COLORED pulse chip, an
-    optional live VU meter fed by the mic (level 0..1), and lane accents
-    readable across the room. Signature is backward compatible: the 4
-    original args render the calm pill.
+    v4 pill was one flat violet rectangle; v11 added glass + a pulsing
+    chip + the VU meter; v15 is the redesign the user asked for after
+    seeing the v11 pill live ("very simple", "text not aligned"):
+    everything the reference HUDs do, in one QPainter pass -
 
-    Contract (tests/test_live_fixes3.py, kept): never raises for 0-2
-    lines, any text; uses only the verified 3-argument drawText overload.
+    - a LANE-COLORED outer glow that breathes (readable across the room),
+    - an ANIMATED lane glyph (wave/dots/arc/sound - no asset files),
+    - a real two-row type system: bold accent chip row + white content
+      row, vertically centered with QFontMetrics and elided,
+    - a shine sweep that travels across the glass every ~3 s,
+    - a determinate progress arc while a tool reports progress,
+    - the Session C CONFIRM bar: the question + YES/NO chips + a
+      draining time bar, with the hit rects RETURNED so the widget can
+      click-route them (returns {} when no confirm is showing).
+
+    Signature is backward compatible: the 4 original args render the
+    calm pill; v11 kwargs still work (the old tests keep passing).
+
+    Contract (tests/test_live_fixes3.py + tests/test_island_v15.py):
+    never raises for 0-2 lines, any text, any kwargs; uses only the
+    verified 3-argument drawText overload; accent/level still change
+    pixels.
     """
     import math
 
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPen
+    from PyQt6.QtCore import Qt, QRectF
+    from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics,
+                             QLinearGradient, QPen)
 
     ar, ag, ab = accent
-    # -- pill: vertical glass gradient, lane-tinted border --
-    grad = QLinearGradient(0, 0, 0, h)
-    grad.setColorAt(0.0, QColor(30, 24, 58, 240))
-    grad.setColorAt(1.0, QColor(14, 11, 30, 246))
-    p.setBrush(QBrush(grad))
-    p.setPen(QPen(QColor(ar, ag, ab, 190), 1))
-    p.drawRoundedRect(0, 0, w, h, h // 2, h // 2)
-    # -- the lane chip: a dot that pulses while the lane is alive --
-    pulse = 0.5 + 0.5 * abs(math.sin(float(phase) * 2.4))
-    r = max(4, h // 9)
-    p.setPen(QPen(Qt.PenStyle.NoPen))
-    p.setBrush(QColor(ar, ag, ab, int(90 + 165 * pulse)))
-    p.drawEllipse(h // 3 - r, h // 2 - r, 2 * r, 2 * r)
-    # -- the VU meter: METER_BARS amber bars, lit up to the live level --
-    meter_w = 0
+    lane = lane or "idle"
     level = max(0.0, min(1.0, float(level or 0.0)))
-    if level > 0.02:
-        bar_w, gap = 4, 3
-        meter_w = METER_BARS * (bar_w + gap)
-        full = h // 2 - 12
-        for i in range(METER_BARS):
-            on = level >= (i + 1) / METER_BARS * 0.92
-            bh = full * ((i + 1) / METER_BARS) ** 0.6
-            x = w - meter_w - 12 + i * (bar_w + gap)
-            color = QColor(ar, ag, ab) if on else QColor(120, 112, 150, 120)
-            p.setBrush(color)
-            p.drawRoundedRect(int(x), int(h / 2 + 6 - bh), bar_w, int(bh) + 2,
-                               1, 1)
-    # -- text, kept exactly the v4 placement (shifted for the chip) --
-    p.setPen(QPen(QColor(240, 238, 255)))
-    p.setFont(QFont("Sans-serif", 9))
-    y = 14
-    text_w = max(40, w - 20 - (meter_w + 16) - 12)
-    for line in lines[:2]:
-        p.drawText(20, y, text_w, 24,
-                   int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
-                   line)
-        y += 26
+    t = float(phase or 0.0)
+    breathe = 0.5 + 0.5 * math.sin(t * 1.6)          # 0..1 slow glow cycle
+    is_confirm = isinstance(confirm, dict) and confirm.get("active")
+    hit: dict[str, object] = {}
 
+    p.save()
+    try:
+        # -- 1. the aura: lane-tinted glow behind the pill (breathing) --
+        aura = 30 + int(42 * breathe)
+        p.setPen(QPen(QColor(ar, ag, ab, aura), 3))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(1, 1, w - 2, h - 2, h // 2, h // 2)
+        p.setPen(QPen(QColor(ar, ag, ab, aura * 3 // 4), 7))
+        p.drawRoundedRect(4, 4, w - 8, h - 8, h // 2, h // 2)
+
+        # -- 2. the glass body: deep violet vertical gradient --
+        grad = QLinearGradient(0, 0, 0, h)
+        grad.setColorAt(0.0, QColor(38, 30, 74, 242))
+        grad.setColorAt(0.45, QColor(24, 18, 48, 244))
+        grad.setColorAt(1.0, QColor(12, 9, 26, 248))
+        p.setBrush(QBrush(grad))
+        p.setPen(QPen(QColor(ar, ag, ab, 150 + int(90 * breathe)), 1))
+        p.drawRoundedRect(0, 0, w, h, h // 2, h // 2)
+        # the specular sheen: a bright sky-reflection band across the top
+        # 45% of the glass, fading out — the "frosted glass" read the
+        # reference HUDs (DeskDive HUD, divemakeup LiveBar) all have.
+        sheen = QLinearGradient(0, 2, 0, h * 0.55)
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 78))
+        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setBrush(QBrush(sheen))
+        p.setPen(QPen(Qt.PenStyle.NoPen))
+        p.drawRoundedRect(2, 2, w - 4, int(h * 0.55), h // 2 - 2, h // 2 - 2)
+        # the top rim light + the inner hairline (the "glass" read)
+        p.setPen(QPen(QColor(255, 255, 255, 60), 1))
+        p.drawLine(10, 2, w - 10, 2)
+        p.setPen(QPen(QColor(ar, ag, ab, 60), 1))
+        p.drawRoundedRect(2, 2, w - 4, h - 4, h // 2 - 2, h // 2 - 2)
+
+        # -- 3. the traveling shine sweep (a light band, ~3 s loop) --
+        sweep_x = ((t * 0.34) % 1.6) * (w + 160) - 80
+        sweep = QLinearGradient(sweep_x - 40, 0, sweep_x + 40, 0)
+        sweep.setColorAt(0.0, QColor(255, 255, 255, 0))
+        sweep.setColorAt(0.5, QColor(255, 255, 255, 38))
+        sweep.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setBrush(QBrush(sweep))
+        p.setPen(QPen(Qt.PenStyle.NoPen))
+        p.drawRoundedRect(0, 0, w, h, h // 2, h // 2)
+
+        # -- 4. the animated lane glyph (left icon dock, 44px wide) --
+        icon_cx = 14 + 44 / 2 - 4
+        cy = h / 2
+        # LANE names map to glyph kinds (island.LANE_ICONS): the v15 live
+        # bug this fixes: the map was keyed by ICON name, so every lane
+        # fell to "dot" and all pills drew the idle blob (VLM review).
+        from .island import LANE_ICONS
+
+        kind = LANE_ICONS.get(lane, "dot")
+        p.setPen(QPen(Qt.PenStyle.NoPen))
+        if kind == "wave":          # listening: the mic waveform, dancing
+            for i in range(5):
+                off = 0.55 + 0.45 * abs(math.sin(t * 6.0 + i * 0.9))
+                bh = 8 + 24 * level * off if level > 0.02 else 6 + 5 * off
+                bh = max(5.0, min(float(h - 14), bh))
+                _hex_soft(p, icon_cx - 18 + i * 10 + 3, cy, 7, accent,
+                          70 - i * 10)
+                p.setBrush(QColor(ar, ag, ab, 245 - i * 14))
+                p.drawRoundedRect(QRectF(icon_cx - 18 + i * 10, cy - bh / 2,
+                                         6, bh), 3, 3)
+        elif kind == "dots":        # thinking: three staggered pulses
+            for i in range(3):
+                a = abs(math.sin(t * 3.2 - i * 0.75))
+                r = 4.5 + 4.0 * a
+                cxx = icon_cx - 17 + i * 15 + 5
+                _hex_soft(p, cxx, cy + 6, r + 6, accent, 70)
+                p.setBrush(QColor(ar, ag, ab, int(140 + 115 * a)))
+                p.drawEllipse(QRectF(cxx - r, cy + 6 - r, 2 * r, 2 * r))
+        elif kind == "arc":         # acting: a sweeping (or determinate) arc
+            sweep_arc = 270.0 * progress if progress is not None else 90.0
+            start = int(-(t * 200.0) * 16) % 5760
+            span = int(sweep_arc * 16)
+            _hex_soft(p, icon_cx, cy, 17, accent, 80)
+            p.setPen(QPen(QColor(ar, ag, ab, 235), 6 if progress is None else 7))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(icon_cx - 15, cy - 15, 30, 30), start, span)
+            if progress is not None:
+                p.setPen(QPen(QColor(255, 255, 255, 130), 1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawArc(QRectF(icon_cx - 15, cy - 15, 30, 30),
+                          90 * 16, int(360 * 16))
+                p.setPen(QPen(Qt.PenStyle.NoPen))
+                p.setBrush(QColor(ar, ag, ab, 210))
+                p.drawEllipse(QRectF(icon_cx - 3, cy - 3, 6, 6))
+        elif kind == "sound":       # speaking: equalizer bars in accent
+            for i in range(4):
+                off = abs(math.sin(t * 7.0 + i * 1.1))
+                bh = 9 + 19 * off
+                _hex_soft(p, icon_cx - 16 + i * 11 + 4, cy, 8, accent,
+                          70 - i * 12)
+                p.setBrush(QColor(ar, ag, ab, 245 - i * 18))
+                p.drawRoundedRect(QRectF(icon_cx - 16 + i * 11, cy - bh / 2,
+                                         7, bh), 3, 3)
+        else:                       # idle: a calm breathing dot
+            r = 5.0 + 2.5 * breathe
+            _hex_soft(p, icon_cx, cy, r + 9, accent, 90)
+            p.setBrush(QColor(ar, ag, ab, 200))
+            p.drawEllipse(QRectF(icon_cx - r, cy - r, 2 * r, 2 * r))
+
+        # -- 5. the divider between glyph and text --
+        p.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        p.drawLine(58, h // 4, 58, h - h // 4)
+
+        # -- 6. the type: chip row (bold accent) + content row (white) --
+        text_x, text_w = 72, max(60, w - 72 - 26)
+        chip = (label if label is not None else
+                "listening..." if lines and not is_confirm else "...")
+        if is_confirm:
+            chip = "confirm?"
+        content = lines[-1] if lines else ""
+        if len(lines) > 1:
+            content = lines[1]
+        elif lines and not is_confirm and chip == "...":
+            content = lines[0]
+        # row 1: the chip, letter-spaced caps in the accent color
+        f_chip = QFont("Sans-serif", 9, QFont.Weight.Bold)
+        f_chip.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.6)
+        p.setFont(f_chip)
+        shown_chip = (chip or "").upper().strip()
+        p.setPen(QPen(QColor(ar, ag, ab, 255)))
+        p.drawText(QRectF(text_x, 12, text_w, 16),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   shown_chip)
+        # the chip's accent underline
+        cw = QFontMetrics(f_chip).horizontalAdvance(shown_chip)
+        p.setPen(QPen(QColor(ar, ag, ab, 170), 2))
+        p.drawLine(text_x, 29, text_x + min(cw, text_w), 29)
+        # row 2: the content, white, vertically centered, elided right
+        f_body = QFont("Sans-serif", 11)
+        p.setFont(f_body)
+        body = QFontMetrics(f_body).elidedText(
+            str(content)[:120], Qt.TextElideMode.ElideRight, text_w)
+        p.setPen(QPen(QColor(246, 244, 255, 255)))
+        p.drawText(QRectF(text_x, 34, text_w, 22),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   body)
+
+        # -- 7. the right rail: VU meter (live level) / progress % --
+        # v11 contract kept: the meter renders for ANY lane while the mic
+        # is loud (old callers pass no lane; tests pin the pixels move).
+        if level > 0.02:
+            bar_w, gap = 5, 4
+            x0 = w - METER_BARS * (bar_w + gap) - 14
+            for i in range(METER_BARS):
+                on = level >= (i + 1) / METER_BARS * 0.92
+                bh = (h // 2 - 14) * ((i + 1) / METER_BARS) ** 0.6
+                p.setBrush(QColor(ar, ag, ab) if on else QColor(120, 112, 150, 110))
+                p.setPen(QPen(Qt.PenStyle.NoPen))
+                p.drawRoundedRect(int(x0 + i * (bar_w + gap)),
+                                   int(h / 2 + 7 - bh), bar_w, int(bh) + 2, 2, 2)
+        elif lane == "acting" and progress is not None:
+            # the paired readout: the % number AND a determinate bar under
+            # the pill (the same rail the confirm drain uses) — the number
+            # is never an orphan again (VLM review 2026-12-29).
+            p.setFont(f_chip)
+            p.setPen(QPen(QColor(ar, ag, ab, 235)))
+            pct = "{:3d}%".format(int(round(progress * 100)))
+            p.drawText(QRectF(w - 68, h - 22, 52, 14),
+                       int(Qt.AlignmentFlag.AlignRight), pct)
+            p.setPen(QPen(Qt.PenStyle.NoPen))
+            p.setBrush(QColor(255, 255, 255, 46))
+            p.drawRoundedRect(16, h - 6, w - 32, 3, 1, 1)
+            pw = int((w - 32) * max(0.0, min(1.0, float(progress))))
+            p.setBrush(QColor(ar, ag, ab, 225))
+            p.drawRoundedRect(16, h - 6, max(2, pw), 3, 1, 1)
+
+        # -- 8. Session C: the confirm bar - question, chips, drain --
+        if is_confirm:
+            question = str(confirm.get("question", ""))
+            p.setFont(f_body)
+            q = QFontMetrics(f_body).elidedText(
+                question, Qt.TextElideMode.ElideRight, text_w - 140)
+            p.setPen(QPen(QColor(246, 244, 255, 255)))
+            p.drawText(QRectF(text_x, 32, text_w - 140, 22),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                       q)
+            # YES / NO chips on the right rail
+            chip_h = 28
+            chip_w = 56
+            for i, (word, col) in enumerate(
+                    (("YES", (88, 220, 132)), ("NO", (255, 108, 108)))):
+                cx = w - 20 - (1 - i) * (chip_w + 10) - chip_w
+                rect = QRectF(cx, h / 2 - chip_h / 2, chip_w, chip_h)
+                hit[word.lower()] = rect
+                p.setPen(QPen(QColor(col[0], col[1], col[2], 210), 1))
+                p.setBrush(QColor(col[0], col[1], col[2], 36))
+                p.drawRoundedRect(rect, chip_h / 2, chip_h / 2)
+                p.setFont(f_chip)
+                p.setPen(QPen(QColor(col[0], col[1], col[2], 255)))
+                p.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), word)
+            # the time drain: the answer window melting away (bottom bar)
+            remaining = max(0.0, min(1.0, float(confirm.get("remaining", 1.0))))
+            dw = int((w - 24) * remaining)
+            p.setPen(QPen(Qt.PenStyle.NoPen))
+            p.setBrush(QColor(255, 255, 255, 60))
+            p.drawRoundedRect(12, h - 7, w - 24, 3, 1, 1)
+            p.setBrush(QColor(ar, ag, ab, 220))
+            p.drawRoundedRect(12, h - 7, max(2, dw), 3, 1, 1)
+    finally:
+        p.restore()
+    return hit
 
 def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     """The real-Dexter overlay window. Needs a display; returns Qt exit code.
@@ -462,6 +663,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
     book = ClipBook.load()
     sprites = SpriteBook.load()
+    island_gate = None  # set when the agent runs (Session C confirm)
 
     class CatWindow(QWidget):
         def __init__(self):
@@ -625,6 +827,23 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                         # (divemakeup LiveBar level). Clamped inside.
                         try:
                             self.island.note_level(float(val), time.time())
+                        except Exception:
+                            pass
+                    elif kind == "confirm_ask":
+                        # v15 (Session C): the worker wants a YES/NO — the
+                        # ask opens ON THE ISLAND (clickable chips) with
+                        # the voice/terminal lanes able to answer it.
+                        try:
+                            self.island.ask(str(val or "allow this?"),
+                                            time.time())
+                        except Exception:
+                            pass
+                    elif kind == "confirm_answered":
+                        # a chip was clicked (the island model already
+                        # closed its ask); tell the waiting worker.
+                        try:
+                            if island_gate is not None:
+                                island_gate.answer(bool(val))
                         except Exception:
                             pass
             except queue.Empty:
@@ -834,19 +1053,23 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             draw_bubble(p, self.width(), self.bubble_text)
 
     class StatusIsland(QWidget):
-        """The top-bar island v11: glass pill, lane accent, live VU meter.
+        """The top-bar island v15: aurora glass, animated glyph, confirm bar.
 
  Pattern ported from Freefall (pill + transcript bubble), Opensky
  (bar #words), Dive Makeup (LiveBar) and DeskDive (HUD partial):
  the user ALWAYS sees the heard text and the live lane, so a slow
- model reads as "thinking", not "dead". v11: the refresh is 10 Hz
- (200 -> 100 ms) so the lane chip pulses and the mic meter dances;
- the pill fades in/out instead of popping; the accent + level + phase
- come from the pure snapshot (island.py), never computed here."""
+ model reads as "thinking", not "dead". v15: the refresh is 30 Hz so
+ the glyph animates and the shine sweep glides; the pill SLIDES down
+ from the top edge + fades in on appear (slides back up when hiding);
+ the accent/level/phase/label/progress/confirm all come from the pure
+ snapshot (island.py), never computed here. Session C: YES/NO chips
+ when a confirm is pending — clickable, with the pointing-hand cursor
+ over the chips; the answer goes to the model AND the app event queue."""
 
-        def __init__(self, model: IslandModel):
+        def __init__(self, model: IslandModel, events=None):
             super().__init__()
             self.model = model
+            self.events = events      # optional queue for confirm answers
             self.setWindowTitle("DEXIWA island")
             self.setWindowFlags(
                 Qt.WindowType.FramelessWindowHint
@@ -855,13 +1078,16 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             )
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-            self.resize(420, 56)
+            self.setMouseTracking(True)   # hover cursor over the chips
+            self.resize(500, 64)
             self._lines: list[str] = []
+            self._hit: dict = {}
             self._opacity = 0.0
             self._target_opacity = 0.0
+            self._slide = 0            # 0 = parked, 1 = fully slid in
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._refresh)
-            self._timer.start(100)  # 10 Hz: the chip pulse + VU meter move
+            self._timer.start(33)  # 30 Hz: glyph animation + shine sweep
             self._place_top_center()
 
         def _place_top_center(self):
@@ -879,25 +1105,38 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
             self.move(*island_point(g.x(), g.y(), g.width(), self.width()))
 
         def _refresh(self):
-            snap = self.model.snapshot(time.time())
+            now = time.time()
+            snap = self.model.snapshot(now)
             if snap["visible"]:
                 self._lines = snap["lines"]
                 self._accent = snap.get("accent", (124, 148, 255))
                 self._level = snap.get("level", 0.0)
-                self._phase = snap.get("phase", 0.0)
-                self._place_top_center()
+                self._phase = snap.get("phase", now)
+                self._lane = snap.get("lane", "idle")
+                self._label = snap.get("label", "")
+                self._progress = snap.get("progress")
+                self._confirm = snap.get("confirm")
                 self._target_opacity = 1.0
                 if not self.isVisible():
                     self.setWindowOpacity(0.0)
+                    self._slide = 0
                     self.show()
+                self._place_top_center()
             else:
                 self._target_opacity = 0.0
-            # the fade: two 10%-steps per 100 ms tick — never a pop
-            step = 0.2
+            # the fade + the slide: per-tick steps, never a pop
             if abs(self._opacity - self._target_opacity) > 0.01:
-                self._opacity += step * (1 if self._target_opacity > self._opacity else -1)
-                self._opacity = max(0.0, min(1.0, self._opacity))
-                self.setWindowOpacity(self._opacity)
+                self._opacity = max(0.0, min(
+                    1.0, self._opacity + 0.11 *
+                    (1 if self._target_opacity > self._opacity else -1)))
+                try:
+                    self.setWindowOpacity(self._opacity)
+                except Exception:
+                    pass  # offscreen QPA: opacity unsupported, harmless
+            target_slide = 1 if self._target_opacity > 0.0 else 0
+            if self._slide != target_slide:
+                self._slide = max(0.0, min(1.0, self._slide + 0.14 *
+                                           (1 if target_slide else -1)))
             if self._opacity <= 0.02 and self._target_opacity == 0.0 \
                     and self.isVisible():
                 self.hide()
@@ -906,11 +1145,56 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         def paintEvent(self, _):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            draw_island(p, self.width(), self.height(),
-                        getattr(self, "_lines", []),
-                        accent=getattr(self, "_accent", (124, 148, 255)),
-                        level=getattr(self, "_level", 0.0),
-                        phase=getattr(self, "_phase", 0.0))
+            # the slide: translate up to 10px down/up with the ease curve
+            ease = self._slide * self._slide * (3 - 2 * self._slide)
+            dy = int((1 - ease) * 10) if self._target_opacity > 0 else \
+                int((1 - self._slide) * 10)
+            p.translate(0, dy)
+            self._hit = draw_island(
+                p, self.width(), self.height(),
+                getattr(self, "_lines", []),
+                accent=getattr(self, "_accent", (124, 148, 255)),
+                level=getattr(self, "_level", 0.0),
+                phase=getattr(self, "_phase", 0.0),
+                lane=getattr(self, "_lane", "idle"),
+                label=getattr(self, "_label", ""),
+                progress=getattr(self, "_progress", None),
+                confirm=getattr(self, "_confirm", None))
+
+        # ---- Session C: the chips are real buttons ----
+
+        def _chip_at(self, x: int, y: int) -> str | None:
+            from PyQt6.QtCore import QPointF
+
+            for name, rect in (self._hit or {}).items():
+                if rect is not None and rect.contains(QPointF(x, y)):
+                    return name
+            return None
+
+        def mouseMoveEvent(self, e):
+            try:
+                over = self._chip_at(e.position().x(), e.position().y())
+                from PyQt6.QtGui import QCursor
+
+                if over and over in ("yes", "no"):
+                    self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                else:
+                    self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+            except Exception:
+                pass
+            return super().mouseMoveEvent(e)
+
+        def mousePressEvent(self, e):
+            try:
+                over = self._chip_at(e.position().x(), e.position().y())
+                if over in ("yes", "no"):
+                    self.model.answer(over == "yes", time.time())
+                    if self.events is not None:
+                        self.events.put(("confirm_answered", over == "yes"))
+                    self.update()
+            except Exception:
+                pass  # the island must never break on a click
+            return super().mousePressEvent(e)
 
     app = QApplication.instance() or QApplication([])
     win = CatWindow()
@@ -942,7 +1226,7 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     island_win = None
     if cfg is None or getattr(cfg, "island_enabled", True):
         try:
-            island_win = StatusIsland(win.island)
+            island_win = StatusIsland(win.island, events=win.events)
             island_win.show()
         except Exception as e:  # the island must never kill the cat
             print(f"[info] status island unavailable: {e}")
@@ -1012,6 +1296,26 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
 
         agent.status_cb = status
 
+        # ---- v15 / Session C: the confirm gate lives ON THE ISLAND ----
+        # The old path was terminal-only (input() in _default_confirm): a
+        # voice-only session could never approve a dangerous tool. Now the
+        # ask shows on the pill (YES/NO chips, auto-No at the TTL) and the
+        # click/voice/terminal lanes all feed the same gate.
+        from .confirm_gate import ConfirmGate
+        from .island import is_no, is_yes
+
+        island_gate = ConfirmGate()
+
+        def island_confirm(question: str) -> bool:
+            events.put(("confirm_ask", str(question)))
+            print(f"\r[confirm] {question} — say/click yes or no", flush=True)
+            return island_gate.ask(str(question))
+
+        agent.confirm = island_confirm
+        if getattr(agent, "ctx", None) is not None:
+            agent.ctx.confirm = island_confirm
+        get_convo().think("confirm gate moved to the island (Session C)")
+
         busy = threading.Lock()
 
         def on_text(text: str, source: str = "heard"):
@@ -1051,6 +1355,19 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                 get_convo().think(
                     f"echo guard: dropped own-voice transcript {raw[:60]!r}")
                 return
+            # v15 (Session C): an open confirm is answered FIRST —
+            # "yes"/"no" (voice or typed, island.is_yes/is_no) never
+            # becomes a chat turn; anything else falls through to the
+            # normal lanes and the ask times out to the safe default.
+            if island_gate is not None and island_gate.pending() is not None:
+                if is_yes(raw):
+                    if island_gate.answer(True):
+                        get_convo().think("confirm answered: yes")
+                        return
+                elif is_no(raw):
+                    if island_gate.answer(False):
+                        get_convo().think("confirm answered: no")
+                        return
             events.put(("heard", raw))  # island: you see what was heard, always
             from .voice.utterance import clean_transcript, is_stop
             cleaned = clean_transcript(raw)

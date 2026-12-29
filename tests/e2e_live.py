@@ -260,10 +260,24 @@ def _gui_stage() -> int:
             # pinned the island at "speaking" here), and the lane settles on
             # the explicit "spoken" event (localdive response.audio.stopped)
             # with the tick settle as the opensky guarded safety net.
-            check("gui.busy-released-after-speaking",
-                  not cat_busy(cat._listening_on, cat._thinking_on,
-                               cat.bubble_until, time.monotonic())
-                  and cat.island.lane == "idle",
+            # v15: the property is "the lane RELEASES within a bound", not
+            # "it is released at exactly t=6.6 s" — the old one-instant
+            # assert raced the 4 s bubble window (any single timer lag of
+            # 300 ms flipped it; the 2026-12-29 sandbox flake). Poll for
+            # up to 2.5 s, localdive's wait_for doctrine.
+            def released():
+                return (not cat_busy(cat._listening_on, cat._thinking_on,
+                                     cat.bubble_until, time.monotonic())
+                        and cat.island.lane == "idle") or None
+
+            deadline = time.monotonic() + 2.5
+            got = False
+            while time.monotonic() < deadline:
+                if released():
+                    got = True
+                    break
+                time.sleep(0.08)
+            check("gui.busy-released-after-speaking", got,
                   f"lane={cat.island.lane}")
             cat.strolls.s.next_at = time.monotonic() - 1  # poke: walk now
             state["x0"] = cat.x()

@@ -444,6 +444,56 @@ else
     echo "[info] UI-TARS island disabled (uitars_url empty in config)"
 fi
 
+echo "== 6e. the scene driver: type/click/scroll/combo on a REAL window (v15) =="
+# Session B of the real-e2e list: localdive's tests/desktop/run.py doctrine
+# as a DEXIWA equivalent — a REAL practice window whose TRUE state is
+# written to a file after every event, driven through the PRODUCTION verb
+# paths (portal actuator + AT-SPI element hands), each step settled by the
+# v14 settle loop and cross-checked by a before/after AT-SPI tree diff.
+# Verdicts on the single stdout line (the injection-probe protocol):
+#   ok scene ...     every step proven against the app's true state
+#   no-display / no-gtk / no-actuator / no-atspi / not-ready   honest skips
+#   fail ...         a step was proven WRONG (the state says so)
+scene_probe=$(python3 tests/desktop/run.py 2>/dev/null)
+probe_rc=$?
+if [ -z "$scene_probe" ]; then
+    scene_probe="probe crashed (rc=$probe_rc, nothing on stdout — run: python3 tests/desktop/run.py)"
+fi
+case "$scene_probe" in
+    ok*)
+        echo "[ok] scene driver: $scene_probe" ;;
+    no-display*|no-gtk*|no-actuator*|no-atspi*|not-ready*)
+        echo "[..] scene driver skipped: $scene_probe" ;;
+    *)
+        echo "[!!] scene driver FAILED —"
+        echo "     $scene_probe"
+        echo "     full diagnostic: python3 tests/desktop/run.py --keep"
+        fail ;;
+esac
+
+echo "== 6f. the island confirm loop: ask shown, chip clicked, worker unblocked (v15) =="
+# Session C of the real-e2e list: the confirm gate used to be
+# terminal-only; now the ask lives ON THE ISLAND (YES/NO chips, draining
+# time bar) with voice/terminal lanes able to answer too. This probe runs
+# the REAL widget stack (real Qt, real run_gui wiring, real agent ctx
+# confirm dispatch on a worker thread) with the harness as the brain.
+confirm_probe=$(python3 harness/live_confirm_probe.py 2>/dev/null)
+probe_rc=$?
+if [ -z "$confirm_probe" ]; then
+    confirm_probe="probe crashed (rc=$probe_rc, nothing on stdout — run: python3 harness/live_confirm_probe.py)"
+fi
+case "$confirm_probe" in
+    ok*)
+        echo "[ok] island confirm: $confirm_probe" ;;
+    no-display*)
+        echo "[..] island confirm skipped: $confirm_probe" ;;
+    *)
+        echo "[!!] island confirm FAILED —"
+        echo "     $confirm_probe"
+        echo "     full diagnostic: python3 harness/live_confirm_probe.py"
+        fail ;;
+esac
+
 echo "== 7. the voice files are on disk =="
 VOICE="$HOME/.cache/dexiwa/models/piper/en_US-amy-medium.onnx"
 [ -f "$VOICE" ] && echo "[ok] piper voice present: $VOICE" \

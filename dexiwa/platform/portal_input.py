@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import json
 import os
+
+from . import user_activity  # noqa: F401 — quoted return annotations below
 import queue
 import subprocess
 import threading
@@ -477,8 +479,6 @@ class PortalInputBackend:
         Activity marks only input later than our own as the person's, so
         `input`/`motion` below are the person's, never ours.
         """
-        from . import user_activity
-
         reply = self._request("pointer")
         return user_activity.Activity(
             button_held=False,  # Wayland reports no held-button state; cua's
@@ -496,8 +496,6 @@ class PortalInputBackend:
         blinks, or the person's own use keep the screen moving — the race
         the post-action settle loop (settle.py) exists to not lose.
         """
-        from . import user_activity
-
         reply = self._request("pointer")
         return user_activity.Activity(
             button_held=False,
