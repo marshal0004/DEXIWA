@@ -442,3 +442,161 @@ class TestDeadAtspiEnv:
         assert A.drop_dead_atspi_env() is False
         monkeypatch.setenv("AT_SPI_BUS_ADDRESS", "tcp:host=1.2.3.4,port=1")
         assert A.drop_dead_atspi_env() is False
+
+
+class TestDoActionLane:
+    """v18: localdive's D-Bus lane is preferred over the coordinate click
+    (Action.DoAction — no coordinates, so a Wayland window's unknowable
+    origin stops mattering; the live 2026-12-30 6e root cause). The lane
+    is injected through lane_factory; the old paths carry the misses."""
+
+    class FakeLaneElement:
+        def __init__(self, role, name, value=""):
+            self.role, self.name, self.value = role, name, value
+
+    class FakeLane:
+        def __init__(self, elements, fail=()):
+            self.elements = elements
+            self.fail = set(fail)
+            self.invoked = []
+            self.texts = []
+
+        def find(self, query, role="", nth=1):
+            q = fold(query or "")
+            wanted = ""
+            if role:
+                wanted = A._LANE_ROLE_WORDS.get(fold(role), fold(role))
+            by_role = []
+            for el in self.elements:
+                if wanted and fold(el.role) != wanted:
+                    continue
+                label = fold(el.name or "")
+                if not q:
+                    if label or wanted:
+                        by_role.append(el)
+                    continue
+                if label == q:
+                    return el
+                if label.startswith(q) or q in label:
+                    return el
+            return by_role[nth - 1] if by_role else None
+
+        def invoke(self, el):
+            self.invoked.append(el.name)
+            return "invoke" not in self.fail
+
+        def set_text(self, el, text):
+            self.texts.append((el.name, text))
+            return "set_text" not in self.fail
+
+    def _hands(self, act, apps, lane):
+        return AtspiHands(actuator=act, bus=make_bus(apps),
+                          lane_factory=lambda: lane)
+
+    def test_click_goes_through_the_lane_first(self, act, firefox_tree):
+        lane = self.FakeLane([self.FakeLaneElement(
+            "checkbox", "Remember me")])
+        hands = self._hands(act, firefox_tree, lane)
+        out = hands.click("Remember me")
+        assert out["ok"] is True and out["via"] == "a11y-action"
+        assert lane.invoked == ["Remember me"]
+        assert act.clicks == []          # NO coordinate click happened
+
+    def test_click_falls_back_to_coordinates_when_invoke_fails(
+            self, act, firefox_tree):
+        lane = self.FakeLane([self.FakeLaneElement(
+            "checkbox", "Remember me")], fail=("invoke",))
+        hands = self._hands(act, firefox_tree, lane)
+        out = hands.click("Remember me")
+        assert out["via"] == "fake" and act.clicks    # the coordinate lane
+        assert lane.invoked == ["Remember me"]        # the lane was tried
+
+    def test_click_falls_back_when_the_element_is_not_in_the_lane(
+            self, act, firefox_tree):
+        lane = self.FakeLane([])         # the lane read nothing
+        hands = self._hands(act, firefox_tree, lane)
+        out = hands.click("Remember me")
+        assert out["via"] == "fake" and act.clicks
+
+    def test_type_into_goes_through_the_lane_first(self, act, firefox_tree):
+        lane = self.FakeLane([self.FakeLaneElement(
+            "textbox", "Search with Google or enter address")])
+        hands = self._hands(act, firefox_tree, lane)
+        out = hands.type_into("Search with Google", "hello")
+        assert out["ok"] is True and out["via"] == "a11y-editabletext"
+        assert lane.texts == [("Search with Google or enter address", "hello")]
+        assert act.clicks == [] and act.typed == []
+
+    def test_type_into_lane_miss_uses_the_coordinate_path(
+            self, act, firefox_tree):
+        lane = self.FakeLane([], fail=("set_text",))
+        hands = self._hands(act, firefox_tree, lane)
+        out = hands.type_into("Search with Google", "hello")
+        assert out["via"] == "fake" and act.typed == ["hello"]
+
+
+class TestLaneOverVendoredBus:
+    """v18 glue, pinned against the vendored module's own fake D-Bus
+    (tests/test_localdive_atspi.py carries localdive's harness): the
+    pid-pinned lane builds, finds by DEXIWA's role vocabulary, reads
+    values through the Text interface and clicks through DoAction —
+    the exact chain 6e drives on the live desktop."""
+
+    def test_click_and_read_through_the_pid_pinned_lane(self, monkeypatch):
+        from dexiwa.platform import localdive_atspi as ld
+        from tests.test_localdive_atspi import FakeBus, tree
+
+        fake = FakeBus([tree()])           # the app: bus :1.7, pid 4242
+        # GTK publishes the check button's own actions; the fake mirrors it
+        app = tree()
+        check_item = app.children[0].children[2]   # frame/bar,label,CHECK
+        assert check_item.role == "check box"
+        check_item.actions = ["click", "press"]
+        fake = FakeBus([app])
+        monkeypatch.setattr(ld, "open_dbus_connection", lambda addr: fake)
+        monkeypatch.setattr(ld, "_bus_address", lambda: "unix:path=/x")
+        monkeypatch.setattr(ld.time, "sleep", lambda seconds: None)
+
+        class Act:
+            backend = type("B", (), {"name": "portal"})()
+            def __init__(self):
+                self.clicks = []
+
+            def click(self, x, y, button="left", **kw):
+                self.clicks.append((x, y))
+
+        act = Act()
+        hands = AtspiHands(actuator=act)
+
+        # the pid-pinned lane (the scene driver's construction)
+        lane = hands.lane(pid=4242, title=" Files ", box=(100, 100, 800, 600))
+        assert lane is not None
+
+        # DEXIWA's role vocabulary finds the checkbox, the entry, the slider
+        check = lane.find("Dark mode", role="checkbox")
+        assert check is not None and check.role == "checkbox"
+        entry = lane.find("", role="edit")
+        assert entry is not None and entry.value == "hello"   # Text iface
+        slider = lane.find("", role="scrollbar")   # slider == the Value path
+        assert slider is not None and slider.value == "0.5"
+
+        # click_element's lane-first path: DoAction, no coordinate click
+        hands_lane = AtspiHands(actuator=act, lane_factory=lambda: lane)
+        out = hands_lane.click("Dark mode", role="checkbox")
+        assert out["ok"] is True and out["via"] == "a11y-action"
+        assert act.clicks == []        # the actuator was never touched
+        invoked = [item for item in fake.items.values() if item.invoked]
+        assert invoked and invoked[0].invoked == [0]   # DoAction index 0
+
+    def test_lane_returns_none_when_the_bus_cannot_answer(self, monkeypatch):
+        from dexiwa.platform import localdive_atspi as ld
+
+        def dead(*args):
+            raise ImportError("no bus")
+
+        monkeypatch.setattr(ld, "open_dbus_connection", dead)
+        monkeypatch.setattr(ld, "_bus_address", dead)
+        hands = AtspiHands(actuator=FakeActuator())
+        # honest construction: a lane whose read cannot reach the bus is
+        # no lane at all -- the old lanes carry on, 6e honestly skips.
+        assert hands.lane(pid=4242, title="x") is None

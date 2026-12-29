@@ -381,3 +381,133 @@ class TestAtspiWitness:
                 return {}
 
         assert atspi_value(Hand(), "typed text lands here") == ""
+
+
+class FakeLaneElement:
+    """One element as the vendored localdive reader emits it (v18)."""
+
+    def __init__(self, role, name="", value=""):
+        self.role, self.name, self.value = role, name, value
+
+
+class FakeLane:
+    """The localdive D-Bus element lane: DoAction clicks, Value scrollbar
+    scrolling, GrabFocus refocus, Text-interface values (v18 contract)."""
+
+    def __init__(self, state, fail=()):
+        self.state = state
+        self.fail = set(fail)
+        self.acts = []
+
+    def find(self, query, role="", nth=1):
+        if "Enable sync" in (query or ""):
+            if "invoke" in self.fail:
+                return None            # the lane never saw the checkbox
+            return FakeLaneElement("checkbox", "Enable sync")
+        if role in ("edit", "textbox"):
+            return FakeLaneElement("textbox", "typed text lands here",
+                                   value=self.state.d["text"])
+        if role in ("scrollbar", "slider"):
+            if "scroll" in self.fail:
+                return None            # no scrollbar in the tree
+            return FakeLaneElement("slider", "", value="0.0")
+        return None
+
+    def invoke(self, el):
+        self.acts.append(("invoke", el.name))
+        if "invoke" in self.fail:
+            return False
+        self.state.d["sync"] = not self.state.d["sync"]
+        return True
+
+    def set_value(self, el, value):
+        self.acts.append(("set_value", value))
+        if "set_value" in self.fail:
+            return False
+        self.state.d["scroll"] = float(value)
+        return True
+
+    def focus(self, el):
+        self.acts.append(("focus", el.role))
+        if "focus" in self.fail:
+            return False
+        self.state.d["entry_focus"] = True
+        return True
+
+
+class TestRunSceneLane:
+    """v18: the four steps prefer the lane's coordinate-free interfaces."""
+
+    def _drive(self, **kw):
+        state = FakeState()
+        act = FakeActuator(state)
+        hand = FakeHands(state)
+        lane = kw.pop("lane", FakeLane(state))
+        scene = run_scene(act, hand, state, lane=lane, **kw)
+        return scene, state, act, lane
+
+    def test_all_four_steps_through_the_lane(self):
+        scene, state, _, lane = self._drive()
+        for step in ("type", "click", "scroll", "combo"):
+            assert scene[step] is True, (step, scene[step])
+        assert scene["click_via"] == "a11y-action"
+        assert scene["scroll_via"] == "a11y-value"
+        assert scene["atspi_type"] == "ok"        # the Text interface read
+        assert [a[0] for a in lane.acts] == ["invoke", "set_value", "focus"]
+        assert verdict_from(scene).startswith("ok scene proven")
+
+    def test_the_lane_click_does_not_clobber_the_entry(self):
+        scene, state, _, _ = self._drive()
+        assert scene["click"] is True and state.d["sync"] is True
+        assert state.d["text"]                     # untouched by DoAction
+
+    def test_lane_invoke_miss_falls_back_to_the_old_element_lane(self):
+        state = FakeState()
+        act = FakeActuator(state)
+        lane = FakeLane(state, fail=("invoke",))
+        scene = run_scene(act, FakeHands(state), state, lane=lane)
+        assert scene["click"] is True
+        assert scene["click_via"] == "element"     # FakeHands toggled it
+
+    def test_lane_scroll_falls_back_to_the_wheel(self):
+        state = FakeState()
+        act = FakeActuator(state)
+        lane = FakeLane(state, fail=("scroll",))
+        scene = run_scene(act, FakeHands(state), state, lane=lane)
+        assert scene["scroll"] is True
+        assert scene["scroll_via"].startswith("wheel-")
+        assert ("scroll", "down", 8, 40 + 260, 40 + 190) in act.acted
+
+    def test_lane_value_failure_falls_back_to_the_wheel(self):
+        state = FakeState()
+        act = FakeActuator(state)
+        lane = FakeLane(state, fail=("set_value",))
+        scene = run_scene(act, FakeHands(state), state, lane=lane)
+        assert scene["scroll"] is True and \
+            scene["scroll_via"].startswith("wheel-")
+
+    def test_lane_focus_replaces_the_shift_tab_walk(self):
+        state = FakeState()
+        state.d["entry_focus"] = False            # the click took it
+        act = FakeActuator(state)
+        lane = FakeLane(state)
+        scene = run_scene(act, FakeHands(state), state, lane=lane)
+        chords = [a[1] for a in act.acted if a[0] == "keys"]
+        assert ["shift", "tab"] not in chords     # GrabFocus replaced it
+        assert ("focus", "textbox") in [(a[0], a[1]) for a in lane.acts]
+        assert scene["combo"] is True
+
+    def test_lane_focus_failure_still_shift_tabs(self):
+        state = FakeState()
+        state.d["entry_focus"] = False
+        act = FakeActuator(state)
+        lane = FakeLane(state, fail=("focus",))
+        scene = run_scene(act, FakeHands(state), state, lane=lane)
+        chords = [a[1] for a in act.acted if a[0] == "keys"]
+        assert ["shift", "tab"] in chords         # the v17 fallback walked
+        assert scene["combo"] is True
+
+    def test_lane_none_keeps_the_v17_behavior_exactly(self):
+        # lane=None (offline / unit-test runs) is the pre-v18 code path
+        scene, state, act = TestRunScene()._drive()
+        assert verdict_from(scene).startswith("ok scene proven")

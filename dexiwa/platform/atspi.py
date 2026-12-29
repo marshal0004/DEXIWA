@@ -534,16 +534,239 @@ def _real_bus() -> Optional[_Bus]:
 # ---------------------------------------------------------------------------
 # The hands.
 # ---------------------------------------------------------------------------
+# v18: localdive's D-Bus element lane (dexiwa/platform/localdive_atspi.py,
+# vendored verbatim). It speaks org.a11y.atspi directly over D-Bus, so it
+# reads values the way a screen reader does and CLICKS through the control's
+# own Action interface (DoAction) instead of the reported rectangle — which
+# on GNOME Wayland is window-relative anyway (GTK cannot know its window
+# origin), the live 2026-12-30 6e root cause. Lazily imported; None when
+# jeepney (its only dependency) is missing.
+# ---------------------------------------------------------------------------
+
+_LANE_MODULE: Any = None
+_LANE_MODULE_TRIED = False
+
+
+def _lane_module() -> Any:
+    """The vendored localdive module, or None when jeepney is missing."""
+    global _LANE_MODULE_TRIED, _LANE_MODULE
+    if _LANE_MODULE_TRIED:
+        return _LANE_MODULE
+    _LANE_MODULE_TRIED = True
+    try:
+        from . import localdive_atspi as _ld
+
+        _LANE_MODULE = _ld
+    except Exception:
+        _LANE_MODULE = None
+    return _LANE_MODULE
+
+
+#: DEXIWA role words (the brain's vocabulary, ROLE_* above) onto the
+#: localdive role names the vendored reader emits (a11y/types.py ROLES).
+_LANE_ROLE_WORDS = {
+    "edit": "textbox", "textbox": "textbox", "searchbox": "textbox",
+    "input": "textbox", "field": "textbox",
+    "checkbox": "checkbox", "check": "checkbox",
+    "radio": "radio",
+    "slider": "slider", "scrollbar": "slider", "scroll": "slider",
+    "button": "button", "btn": "button",
+    "text": "text", "label": "text",
+    "combobox": "combobox", "dropdown": "combobox", "select": "combobox",
+    "listitem": "listitem", "item": "listitem",
+    "treeitem": "treeitem", "tab": "tab", "link": "link",
+    "menuitem": "menuitem", "switch": "switch",
+}
+
+
+class Lane:
+    """localdive's direct D-Bus element lane pinned to ONE window (v18).
+
+    The production element lane the scene driver (tests/desktop/run.py) and
+    the element tools prefer on GNOME Wayland: Action.DoAction clicks,
+    EditableText typing, Value scrolling (a scrollbar is a Value control;
+    CurrentValue is the adjustment) and Component.GrabFocus — no
+    coordinates anywhere, so the unknowable Wayland window origin stops
+    mattering. `find` speaks DEXIWA's role vocabulary; everything else is
+    the vendored AtspiSource's own method, verbatim.
+    """
+
+    def __init__(self, source: Any, window: Any,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._source = source
+        self._window = window
+        self._clock = clock
+        self._elements: list[Any] = []
+        self._note = ""
+        self._read_at = -1e9
+
+    # ---------- reading (their read(); one pipelined pass) ----------
+
+    def read(self, timeout_s: float = 1.5, force: bool = False) -> list[Any]:
+        """The window's elements (localdive Element dataclasses), cached 0.3 s."""
+        if not force and self._elements \
+                and self._clock() - self._read_at < 0.3:
+            return self._elements
+        try:
+            found, note = self._source.read(
+                self._window, self._clock() + timeout_s)
+            if found:
+                self._elements, self._note = list(found), note
+                self._read_at = self._clock()
+        except Exception:
+            pass  # the old lanes take over; the note keeps the reason
+        return self._elements
+
+    @property
+    def note(self) -> str:
+        return self._note
+
+    # ---------- matching (DEXIWA's fold vocabulary) ----------
+
+    def find(self, query: str, role: str = "", nth: int = 1) -> Any:
+        """The nth element matching the folded query/role (exact > prefix >
+        substring), or — with an EMPTY query — the nth element of the role
+        (the nameless scrollbar/entry case). None when not there."""
+        self.read()
+        q = fold(query or "")
+        wanted = ""
+        if role:
+            key = fold(role)
+            wanted = _LANE_ROLE_WORDS.get(key, key)
+        exact: list[Any] = []
+        prefix: list[Any] = []
+        inside: list[Any] = []
+        by_role: list[Any] = []
+        for el in self._elements:
+            if wanted and fold(getattr(el, "role", "")) != wanted:
+                continue
+            label = fold(str(getattr(el, "name", "") or ""))
+            if not q:
+                if label or wanted:
+                    by_role.append(el)
+                continue
+            if not label:
+                label = fold(str(getattr(el, "value", "") or ""))
+            if not label:
+                continue
+            if label == q:
+                exact.append(el)
+            elif label.startswith(q):
+                prefix.append(el)
+            elif q in label:
+                inside.append(el)
+        if q:
+            ordered = exact + prefix + inside
+        else:
+            ordered = by_role
+        if not ordered:
+            return None
+        if nth < 1:
+            nth = 1
+        if nth > len(ordered):
+            return None
+        return ordered[nth - 1]
+
+    # ---------- actuation (the vendored AtspiSource methods) ----------
+
+    def invoke(self, element: Any) -> bool:
+        """Click the control through Action.DoAction (their invoke)."""
+        return bool(self._source.invoke(element))
+
+    def set_text(self, element: Any, text: str) -> bool:
+        """Type through EditableText (their set_text)."""
+        return bool(self._source.set_text(element, text))
+
+    def set_value(self, element: Any, value: float) -> bool:
+        """Scroll a Value control (their set_value on the scrollbar)."""
+        return bool(self._source.set_value(element, value))
+
+    def focus(self, element: Any) -> bool:
+        """Aim keyboard focus (Component.GrabFocus)."""
+        return bool(self._source.focus(element))
+
+
+class _BoxWindows:
+    """The minimal window provider their read() needs: client_box()."""
+
+    def __init__(self, window: Any) -> None:
+        self.window = window
+
+    def target(self) -> Any:
+        return self.window
+
+    def client_box(self, window: Any) -> tuple[int, int, int, int]:
+        return window.box
+
+
+def _default_lane_factory() -> Optional[Lane]:
+    """The production lane factory hands() builds (v18): localdive's
+    generic ACTIVE-window lane when jeepney imports, else None (the lane
+    stays off and the old coordinate lanes carry on, exactly as before
+    v18). Injectable so the unit tests pin the lane-first paths."""
+    ld = _lane_module()
+    if ld is None:
+        return None
+    try:
+        probe = ld.AtspiSource(windows=_BoxWindows(ld.Window(id=0)))
+        window = ld.discover_active_window(probe)
+        if window is None:
+            return None
+        return Lane(ld.AtspiSource(windows=_BoxWindows(window)), window)
+    except Exception:
+        return None
+
 
 class AtspiHands:
     """Element-not-coordinate actuation through the shared actuator ladder."""
 
     def __init__(self, actuator: Any, bus: Any = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 lane_factory: Callable[[], Any] | None = None) -> None:
         self._actuator = actuator
         self._bus = bus  # None: resolve the real bus lazily on first look()
         self._clock = clock
         self._view: Optional[View] = None
+        # v18: localdive's D-Bus lane (DoAction/SetText/SetValue/GrabFocus).
+        # None in the unit tests (their fakes pin the old paths); the
+        # production singleton passes _default_lane_factory.
+        self._lane_factory = lane_factory
+        self._lane: Optional[Lane] = None
+
+    def lane(self, pid: int = 0, title: str = "",
+             box: tuple[int, int, int, int] | None = None) -> Optional[Lane]:
+        """localdive's D-Bus element lane for ONE window (v18).
+
+        With pid/title the walk is PINNED to that app (their _roots matches
+        apps by GetConnectionUnixProcessID — the wrong-window failure
+        class is gone); without an anchor the ACTIVE window is discovered
+        over the same bus. None when the lane is unavailable (jeepney
+        missing, bus silent) — the caller then uses the old lanes.
+        """
+        ld = _lane_module()
+        if ld is None:
+            return None
+        try:
+            if pid or title:
+                window = ld.Window(
+                    id=0, title=title or "", pid=int(pid or 0),
+                    box=box or (0, 0, 0, 0), focused=True)
+            else:
+                probe = ld.AtspiSource(windows=_BoxWindows(
+                    ld.Window(id=0)), clock=self._clock)
+                window = ld.discover_active_window(probe)
+                if window is None:
+                    return None
+            lane = Lane(ld.AtspiSource(windows=_BoxWindows(window),
+                                       clock=self._clock), window,
+                        clock=self._clock)
+            # honest construction: a lane that cannot read the window's
+            # tree (bus silent, jeepney's bus address unreachable, the
+            # app never published) is NO lane — the old lanes then carry
+            # on (and the scene driver honestly skips on GNOME Wayland).
+            return lane if lane.read() else None
+        except Exception:
+            return None
 
     # ---------- availability ----------
 
@@ -716,6 +939,22 @@ class AtspiHands:
                 "into it is refused (JARVIS screenact law)", el)
 
     def click(self, name: str, role: str = "", nth: int = 1) -> dict:
+        # v18: localdive's DoAction lane first — the Wayland-proof production
+        # click (no coordinates, so the window-relative rectangle problem and
+        # the focus-stealing pointer click disappear). The old coordinate
+        # lane stays for the boxes the lane cannot serve.
+        lane = self._lane_or_none()
+        if lane is not None:
+            el = lane.find(name, role=role, nth=nth)
+            if el is not None:
+                try:
+                    if lane.invoke(el):
+                        return {"ok": True,
+                                "element": {"role": el.role, "name": el.name},
+                                "via": "a11y-action",
+                                "lane": "localdive-dbus"}
+                except Exception:
+                    pass  # the coordinate lane below
         el = self.find(name, role=role, nth=nth)
         self._check(el, typing=False)
         cx, cy = el.center
@@ -726,8 +965,37 @@ class AtspiHands:
                 "via": getattr(getattr(self._actuator, "backend", None),
                                "name", "xtest")}
 
+    def _lane_or_none(self) -> Optional[Lane]:
+        """The lazily-built ACTIVE-window lane, or None."""
+        if self._lane_factory is None:
+            return None
+        if self._lane is None:
+            try:
+                self._lane = self._lane_factory()
+            except Exception:
+                self._lane = None
+        return self._lane
+
     def type_into(self, name: str, text: str, role: str = "",
                   nth: int = 1, submit: bool = False) -> dict:
+        # v18: localdive's EditableText lane first (SetTextContents — the
+        # field's own interface, no coordinates); the old click+type lane
+        # after it.
+        lane = self._lane_or_none()
+        if lane is not None:
+            el = lane.find(name, role=role, nth=nth)
+            if el is not None:
+                try:
+                    if str(text) and lane.set_text(el, str(text)):
+                        if submit:
+                            self._actuator.press_keys(["enter"])
+                        return {"ok": True,
+                                "element": {"role": el.role, "name": el.name},
+                                "typed_chars": len(text),
+                                "via": "a11y-editabletext",
+                                "lane": "localdive-dbus"}
+                except Exception:
+                    pass  # the coordinate lane below
         el = self.find(name, role=role, nth=nth)
         self._check(el, typing=True)
         if not str(text):
@@ -763,7 +1031,8 @@ def hands() -> Optional[AtspiHands]:
     try:
         from . import actuator as get_actuator
 
-        _SHARED = AtspiHands(actuator=get_actuator())
+        _SHARED = AtspiHands(actuator=get_actuator(),
+                             lane_factory=_default_lane_factory)
         if not _SHARED.available():
             _SHARED = None
     except Exception:

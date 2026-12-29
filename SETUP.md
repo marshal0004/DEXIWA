@@ -12,7 +12,8 @@ sudo pacman -S --needed portaudio python-pyqt6 ffmpeg xorg-server xorg-xinit
 
 ```bash
 pip install sherpa-onnx sounddevice numpy python-xlib pynput mss pillow \
-            piper-tts pytest pyflakes
+            piper-tts pytest pyflakes jeepney   # jeepney: the v18 D-Bus element
+                                          # lane (6e click/scroll/combo)
 ```
 
 ## 3. The brain — cloud (v10, 0 GB) or local (v9)

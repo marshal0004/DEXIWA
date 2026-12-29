@@ -443,3 +443,76 @@ Symptoms and their fixes, from the live `39/40 + 6e scroll/combo` run:
    would have broken it too). stdout is now protocol-pure: the verdict
    line first; every diagnostic (pin notice, per-step details) goes to
    stderr, which verify.sh already discards.
+
+## 15. v18 fixes — the 2026-12-30 verify run (6e click/scroll/combo, the
+element lane root cause)
+
+Symptoms and their fixes, from the live `6e fail` run (click
+`sync=False`, scroll `vadjustment 0.0 -> 0.0`, combo `new keyvals []`):
+
+1. **ROOT CAUSE, verified against every symptom** — the old element
+   hands walked the tree through the gi.Atspi/pyatspi bindings and
+   clicked at the CENTER OF THE REPORTED RECTANGLE. On GNOME Wayland
+   a GTK app cannot know its window origin (the compositor never tells
+   it), so the atk-bridge reports every rectangle in WINDOW-RELATIVE
+   units with the topleft at (0,0) — localdive's own source says it
+   outright: "GTK 4 does not know where its window is and calls every
+   place on the screen 0, 0" (same class of failure for GTK3). The
+   consequences line up one to one with the three red steps:
+   - the coordinate click landed wherever a window-relative point
+     falls on the real screen, toggled nothing (`sync=False`) and
+     STOLE FOCUS from the practice window — so the chord that followed
+     reached no window at all (`new keyvals []`: not even 'a'
+     arrived);
+   - the wheel at the "list rectangle" — the same window-relative
+     units — scrolled whatever really stands there (`vadjustment
+     0.0 -> 0.0`);
+   - the same binding walk read the entry's value through a camelCase
+     `queryText()` guess that the gi binding does not expose, so the
+     witness read `seen=''` even when the entry HAD the proof text.
+2. **THE FIX — localdive's own production code, vendored verbatim**
+   (`dexiwa/platform/localdive_atspi.py`, from the reference repo's
+   `src/localdive/a11y/atspi.py` + its base/types/windows helpers,
+   Apache-2.0, byte-identical apart from the five marked changes in
+   its header). It talks to `org.a11y.atspi` DIRECTLY over D-Bus
+   (jeepney), so there is no binding-API surface to get wrong, every
+   question is in flight at once, and the four verbs become
+   coordinate-FREE:
+   - **CLICK**: `org.a11y.atspi.Action.DoAction` on the checkbox —
+     the control's own interface toggles it without any pointer
+     event, so nothing steals focus and the entry text stays
+     untouched (the localdive others-untouched doctrine still
+     holds);
+   - **SCROLL**: the scrollbar's `org.a11y.atspi.Value` interface —
+     `CurrentValue` IS the adjustment, setting it moves the
+     vadjustment deterministically (one entry in the vendored role
+     table maps GTK scroll bars onto the slider/Value path, the same
+     mapping localdive's own UIA table makes for Windows scroll
+     bars);
+   - **COMBO**: `Component.GrabFocus` on the entry before the chord —
+     deterministic refocus, no shift+tab guessing (the v17 walk stays
+     as the fallback when the lane is unavailable);
+   - **WITNESS**: the entry's value through the Text interface the
+     way a screen reader reads it (`CharacterCount` then
+     `GetText(0, n)`) — the `seen=''` class of failure is gone.
+   The lane is PINNED to the practice app's pid (their `_roots`
+   matches apps by `GetConnectionUnixProcessID`), so the walk is on
+   the right tree by construction — the "wrong window walked" class
+   is gone too.
+3. **jeepney is the only new dependency** (pure python, no C
+   extension): `pip install jeepney` (or `sudo pacman -S
+   python-jeepney`). verify 2c now checks it; without it 6e honestly
+   prints `not-ready (the v18 element lane needs ... pip install
+   jeepney)` on GNOME Wayland instead of running the known-broken
+   coordinate lanes — install and rerun.
+4. **the brain tools got the same lane** — `click_element` now
+   prefers DoAction and `type_into_element` prefers EditableText
+   (`SetTextContents`) with the old coordinate paths as fallbacks, so
+   the live "click the Enable sync checkbox" turn works on GNOME
+   Wayland for the same reason 6e does.
+5. **the vendored module is pinned by the reference's own tests** —
+   `tests/test_localdive_atspi.py` is localdive's fake-bus harness
+   (real jeepney D-Bus wire, fake accessibility bus) vendored with
+   the module; 15 tests prove the reader, the pid matching, the
+   coordinate projection, `invoke`, `set_text` and `set_value` —
+   the exact code 6e drives on the live desktop.

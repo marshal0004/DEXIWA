@@ -131,10 +131,14 @@ Open gedit (or any app with a text box), click into the text area, then:
   ON IT (green arc).
 - **Automated twin:** verify.sh 6e clicks a real checkbox in the
   practice window and the app's TRUE state records the toggle — plus a
-  before/after AT-SPI tree diff (nothing else may change). v17: the
-  practice app is PINNED to the connect-tested live at-spi socket (see
-  6e below), so its tree really publishes and the element lane (not the
-  pixel fallback) does the click.
+  before/after AT-SPI tree diff (nothing else may change). v18: the
+  click goes through localdive's D-Bus element lane
+  (`dexiwa/platform/localdive_atspi.py`, vendored verbatim —
+  `Action.DoAction` on the control's own interface, NO coordinates)
+  with the coordinate lane and the VLA pixel lane as fallbacks. On
+  GNOME Wayland the reported rectangle is WINDOW-RELATIVE (GTK cannot
+  know its window origin), so a coordinate click can hit whatever that
+  point is over on the real screen — DoAction cannot.
 
 ### 3.4 Scrolling
 
@@ -146,10 +150,12 @@ Open gedit (or any app with a text box), click into the text area, then:
   waits for the desktop to stop churning (3 s idle, 150 ms re-probe,
   8 s bound) before the next step — window animations can't race it.
 - **Automated twin:** 6e scrolls a 12-row list and requires the
-  vadjustment value to actually move. v17: the wheel is aimed at the
-  LIST's own rectangle from the AT-SPI tree — Wayland windows report
-  their position as (0,0) to GTK, so the old window-center math landed
-  the wheel over the radios and the list never moved.
+  vadjustment value to actually move. v18: the scroll goes through the
+  list's own SCROLLBAR over the same D-Bus element lane
+  (`Value.CurrentValue` IS the adjustment — no coordinates); the wheel
+  at the tree's rectangle stays as the fallback. On Wayland the wheel's
+  aim inherits the window-origin problem above, so the element lane is
+  the honest path there.
 
 ### 3.5 Seeing (the eyes, verbal)
 
@@ -229,6 +235,7 @@ nothing else was touched, and the production paths did it.
 | Symptom | Fix |
 |---|---|
 | 2c: AT-SPI not importable | `sudo pacman -S at-spi2-core python-gobject` + the gsettings line + restart apps (under venv also `pip install PyGObject`) |
+| 2c: jeepney not importable | `pip install jeepney` (or `sudo pacman -S python-jeepney`) — the v18 element lane's only dependency; without it 6e honestly skips on GNOME Wayland instead of proving the click/scroll/combo steps |
 | 3/2b: no capture backend | allow the one-time portal dialog (section 1.1) |
 | 4/5/6: Ollama not reachable | `ollama serve` + `ollama pull qwen3.5:2b` |
 | 6d unreachable | start llama-server (with the 1024/1536 image-token flags) |
@@ -241,8 +248,8 @@ nothing else was touched, and the production paths did it.
 | google 400 INVALID_ARGUMENT after a tool round | fixed in v16 (the replayed tool history now carries tool_call ids/ids pairing + strict OpenAI fields); `git pull` if you still see it |
 | `AT-SPI: Unable to open bus connection ... No such file or directory` | v16 dropped a dead login-session AT_SPI_BUS_ADDRESS; v17 goes further — the scene driver pins the practice app to the connect-tested live at-spi socket (the atk-bridge's ~/.cache/at-spi cache survives registry restarts and can still send fresh apps to a dead socket; an explicit AT_SPI_BUS_ADDRESS wins over the cache). If it persists after a pull: re-login, or `busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress` to confirm the live registry |
 | 6e `fail (element lane: ...; pixel lane: llama-server down)` | the element lane missed AND the VLA pixel lane had no llama-server: start llama-server (section 1) and rerun; the scene then clicks through UI-TARS grounding |
-| 6e `scroll ... the list never moved` | fixed in v17 — the wheel now aims at the list's own rectangle from the AT-SPI tree (Wayland reports window positions as (0,0), so window-center math aimed wrong); `git pull` |
-| 6e `combo ... new keyvals []` | fixed in v17 — the click step leaves keyboard focus on the checkbox, so the driver now shift+tabs back to the entry (the app's state file reports `entry_focus`) before ctrl+a; `git pull` |
+| 6e `scroll ... the list never moved` / `combo ... new keyvals []` / the click toggled nothing | fixed in v18 — the steps now run through localdive's D-Bus element lane (`Action.DoAction` click, scrollbar `Value` scroll, `GrabFocus` entry refocus before the ctrl+a chord — no coordinates anywhere, so the Wayland window-origin problem and the focus-stealing click are gone); `git pull`, `pip install jeepney`, rerun |
+| 6e `not-ready (the v18 element lane needs ... pip install jeepney)` | one command: `pip install jeepney` (or `sudo pacman -S python-jeepney`), then rerun verify — on GNOME Wayland the old coordinate lanes are proven broken (the 2026-12-30 run), so without the lane the scene honestly skips |
 | 5b `XML syntax error ... element <function> closed by </parameter>` | not a context failure — qwen3.5 mis-nests its own XML tool call and Ollama's server-side parser 500s the whole request. v17 makes verify 5b run the agent's own v13 raw-mode retry (no `tools` on the wire, manifest in the system prompt) so the check judges the payload by the raw lane's answer |
 | e2e gui/app stages on your real desktop | they always drive a PRIVATE Xvfb now (hermetic); set `DEXIWA_E2E_REAL_DISPLAY=1` only if you deliberately want the real display |
 | "[warn] no Xvfb binary" in the e2e stages | `sudo pacman -S xorg-server-xvfb` (tiny) — without it the stages fall back to your real display and the timing checks can flake |

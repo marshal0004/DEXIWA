@@ -183,6 +183,17 @@ else
     echo "       then: gsettings set org.gnome.desktop.interface toolkit-accessibility true && restart apps"
 fi
 
+# v18: jeepney — localdive's D-Bus element lane (the 6e click/scroll/combo
+# fix: Action.DoAction / Value / GrabFocus over org.a11y.atspi, no
+# coordinates, so the Wayland window-origin problem cannot bite).
+if python3 -c "import jeepney" 2>/dev/null; then
+    echo "[ok] jeepney importable — the v18 element lane (DoAction/Value/GrabFocus) is armed"
+else
+    echo "[warn] jeepney NOT importable — the v18 element lane is OFF and 6e"
+    echo "       cannot honestly prove click/scroll/combo on GNOME Wayland:"
+    echo "       pip install jeepney     (or: sudo pacman -S python-jeepney)"
+fi
+
 echo "== 3. environment self-check (captures a REAL frame, F4) =="
 # F4: --check now performs a real capture and fails on blank/failed frames
 if python3 -m dexiwa.main --check; then

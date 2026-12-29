@@ -18,14 +18,18 @@ LINUX_DISPLAY doctrine: the a11y tree is the second witness):
 
   step TYPE   : a unique proof string + Enter through act.type_text()
                -> entry text == proof, keys saw Return
-  step CLICK  : the "Enable sync" checkbox through the AT-SPI element
-               lane (hands().click) -> sync toggled, text UNTOUCHED
-  step SCROLL : act.scroll("down", ...) over the LIST's own rectangle
-               (tree extents first; the window-geometry fallback stays)
+  step CLICK  : the "Enable sync" checkbox through localdive's D-Bus
+               lane (Action.DoAction, v18 — no coordinates) with the
+               old coordinate lane and the VLA pixel lane as fallbacks
+               -> sync toggled, text UNTOUCHED
+  step SCROLL : the list's own scrollbar through the same lane (Value
+               CurrentValue, v18 — no coordinates), else the wheel at
+               the tree's rectangle
                -> vadjustment moved
-  step COMBO  : ctrl+a through act.press_keys -> both keyvals recorded
-               (the entry is re-focused FIRST when the click step took
-               it -- the practice app reports entry_focus in its state)
+  step COMBO : ctrl+a through act.press_keys, with the entry re-focused
+               FIRST through the lane (Component.GrabFocus, v18) — the
+               shift+tab walk stays as the fallback
+               -> both keyvals recorded
 
 Verdicts (verify.sh section 6e consumes the first stdout line -- keep
 stdout protocol-pure; every diagnostic goes to stderr):
@@ -50,6 +54,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).parent
 ROOT = HERE.parent.parent
@@ -82,6 +87,17 @@ def end(process: subprocess.Popen | None) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(5)
+
+
+def _is_gnome_wayland() -> bool:
+    """The box where the v18 lane is REQUIRED (the old coordinate lanes
+    are proven broken there): a GNOME Wayland session."""
+    try:
+        from dexiwa.platform.portal_input import is_gnome_wayland
+
+        return is_gnome_wayland()
+    except Exception:
+        return False
 
 
 def read_state(state_file: Path) -> dict:
@@ -230,7 +246,8 @@ def scroll_point(hand, state: Callable[[], dict]) -> tuple[int, int, str]:
 def run_scene(act, hand, state: Callable[[], dict],
               settle: Callable[[str], dict] = lambda doing: {"settle": "off"},
               sleep: Callable[[float], None] = lambda s: None,
-              pixel_fallback: bool = False) -> dict:
+              pixel_fallback: bool = False,
+              lane: Any = None) -> dict:
     """Drive the four verb steps against the live scene. Never raises;
     returns {step: bool, detail} for every step plus 'via' and 'atspi'.
 
@@ -241,6 +258,12 @@ def run_scene(act, hand, state: Callable[[], dict],
           unit tests stay offline): when the element lane can't click,
           the VLA pixel lane (UI-TARS grounding + portal click) retries
           once -- production paths only, never from the pytest run.
+    lane: localdive's D-Bus element lane (v18, AtspiHands.lane()),
+          pinned to the practice app's pid -- Action.DoAction clicks,
+          Value scrollbar scrolling, GrabFocus refocus, real field
+          values through the Text interface. None offline (the hermetic
+          unit tests): every step then uses the old lanes exactly as
+          before v18.
     """
     out: dict[str, object] = {"via": getattr(
         getattr(act, "backend", None), "name", "?")}
@@ -261,48 +284,74 @@ def run_scene(act, hand, state: Callable[[], dict],
                               f"keys={s.get('keys')!r})"
     if not isinstance(out["type"], bool):
         return out
-    witness1 = atspi_value(hand, "typed text lands here")
-    out["atspi_type"] = ("skip" if hand is None else
+    # v18: the second witness reads the entry's value through the lane's
+    # Text interface (CharacterCount + GetText -- the screen reader's
+    # way) when the lane is up; the old walk (whose _value() guess
+    # never worked for a nameless GtkEntry: seen='') stays below it.
+    witness1 = None
+    if lane is not None:
+        el = lane.find("", role="edit")
+        if el is not None:
+            witness1 = str(getattr(el, "value", "") or "") or None
+    if witness1 is None:
+        witness1 = atspi_value(hand, "typed text lands here")
+    out["atspi_type"] = ("skip" if hand is None and lane is None else
                          "ok" if witness1 is not None and proof in witness1
                          else f"seen={witness1!r}")
 
     # ---- step CLICK: the checkbox through the ELEMENT lane ----
     sync0 = bool(state().get("sync"))
     click_via = "element"
-    try:
-        if hand is None:
-            raise RuntimeError("no AT-SPI hands on this box")
-        hand.click("Enable sync")
-    except Exception as exc:
-        if not pixel_fallback:
-            out["click"] = f"fail (element lane: {str(exc)[:120]})"
-            return out
-        # v16 pixel-lane fallback (the production paths, not a hack): when
-        # the element lane can't see the checkbox -- an app that never
-        # registered its tree, or the element is nameless -- the VLA lane
-        # is exactly what the island falls back to: UI-TARS grounds the
-        # target in a real screenshot, the portal actuator clicks. Same
-        # contract: the state file must still witness the toggle.
+    clicked = False
+    if lane is not None:
+        # v18 first: localdive's Action.DoAction -- the control's OWN
+        # interface, no coordinates, so the window-relative rectangle
+        # problem (the live 2026-12-30 root cause) cannot bite and no
+        # pointer click can steal the window's focus either.
+        el = lane.find("Enable sync", role="checkbox")
+        if el is not None:
+            try:
+                clicked = bool(lane.invoke(el))
+            except Exception:
+                clicked = False
+            if clicked:
+                click_via = "a11y-action"
+    if not clicked:
         try:
-            from dexiwa.config import get_config
-            from dexiwa.platform.uitars import (
-                UITarsError, UITarsHand, uitars_available)
+            if hand is None:
+                raise RuntimeError("no AT-SPI hands on this box")
+            hand.click("Enable sync")   # the old element lane (itself
+            click_via = "element"        # lane-first since v18, coords after)
+        except Exception as exc:
+            if not pixel_fallback:
+                out["click"] = f"fail (element lane: {str(exc)[:120]})"
+                return out
+            # v16 pixel-lane fallback (the production paths, not a hack): when
+            # the element lane can't see the checkbox -- an app that never
+            # registered its tree, or the element is nameless -- the VLA lane
+            # is exactly what the island falls back to: UI-TARS grounds the
+            # target in a real screenshot, the portal actuator clicks. Same
+            # contract: the state file must still witness the toggle.
+            try:
+                from dexiwa.config import get_config
+                from dexiwa.platform.uitars import (
+                    UITarsError, UITarsHand, uitars_available)
 
-            cfg = get_config()
-            url = str(cfg.uitars_url)
-            if not uitars_available(url):
-                raise RuntimeError(f"llama-server down at {url} (start it "
-                                   "for the pixel lane; see TESTING.md)")
-            vla = UITarsHand(url, model=str(cfg.uitars_model), hands=act)
-            point = vla.locate("the Enable sync checkbox")
-            if not point.found:
-                raise UITarsError(f"not_found: {point.note or 'Enable sync'}")
-            vla.click(point.x, point.y)
-            click_via = f"pixel@({point.x},{point.y})"
-        except Exception as exc2:
-            out["click"] = (f"fail (element lane: {str(exc)[:100]}; "
-                            f"pixel lane: {str(exc2)[:100]})")
-            return out
+                cfg = get_config()
+                url = str(cfg.uitars_url)
+                if not uitars_available(url):
+                    raise RuntimeError(f"llama-server down at {url} (start it "
+                                       "for the pixel lane; see TESTING.md)")
+                vla = UITarsHand(url, model=str(cfg.uitars_model), hands=act)
+                point = vla.locate("the Enable sync checkbox")
+                if not point.found:
+                    raise UITarsError(f"not_found: {point.note or 'Enable sync'}")
+                vla.click(point.x, point.y)
+                click_via = f"pixel@({point.x},{point.y})"
+            except Exception as exc2:
+                out["click"] = (f"fail (element lane: {str(exc)[:100]}; "
+                                f"pixel lane: {str(exc2)[:100]})")
+                return out
     out["click_via"] = click_via
     sleep(0.2)
     settle("scene click")
@@ -316,12 +365,34 @@ def run_scene(act, hand, state: Callable[[], dict],
 
     # ---- step SCROLL: the list's vadjustment actually moves ----
     scroll0 = float(state().get("scroll") or 0.0)
-    x, y, via = scroll_point(hand, state)
-    try:
-        act.scroll("down", 8, x=x, y=y)
-    except Exception as exc:
-        out["scroll"] = f"fail (actuator raised: {exc})"
-        return out
+    via = ""
+    moved = False
+    if lane is not None:
+        # v18 first: the scrollbar through the control's OWN Value
+        # interface (CurrentValue is the adjustment) -- no coordinates,
+        # so the wheel's window-relative aim problem cannot bite. One
+        # page down; the adjustment clamps to the list's own range.
+        bar = lane.find("", role="scrollbar")
+        if bar is not None:
+            try:
+                current = float(getattr(bar, "value", None) or 0.0)
+            except (TypeError, ValueError):
+                current = None
+            if current is not None:
+                try:
+                    moved = bool(lane.set_value(bar, current + 240.0))
+                except Exception:
+                    moved = False
+                if moved:
+                    via = "a11y-value"
+    if not moved:
+        x, y, wheel_via = scroll_point(hand, state)
+        try:
+            act.scroll("down", 8, x=x, y=y)
+        except Exception as exc:
+            out["scroll"] = f"fail (actuator raised: {exc})"
+            return out
+        via = f"wheel-{wheel_via}"
     sleep(0.3)
     settle("scene scroll")
     scroll1 = float(state().get("scroll") or 0.0)
@@ -330,15 +401,19 @@ def run_scene(act, hand, state: Callable[[], dict],
         f"fail (vadjustment {scroll0} -> {scroll1}: the list never moved)"
 
     # ---- step COMBO: ctrl+a reaches the entry as two keyvals ----
-    # v17 (live 2026-12-30): the CLICK step leaves keyboard focus on the
-    # checkbox -- a real pointer click (element lane and pixel lane
-    # alike) focuses what it hits -- so the chord reached the WINDOW but
-    # not the ENTRY: "new keyvals []" every run. The practice app now
-    # reports entry_focus (the true-state doctrine: the FILE says who
-    # has focus); when the entry lost it, ONE shift+tab walks the focus
-    # chain back (entry <- checkbox is the adjacent link) before the
-    # chord, exactly what a person does before pressing ctrl+a.
-    if state().get("entry_focus") is False:
+    # v18: with the lane up, the entry is re-focused through ITS OWN
+    # Component.GrabFocus before the chord -- deterministic, nothing
+    # guessed. The v17 shift+tab walk (the state file's entry_focus
+    # says who has focus) stays as the fallback for the laneless case.
+    refocused = False
+    if lane is not None:
+        entry = lane.find("", role="edit")
+        if entry is not None:
+            try:
+                refocused = bool(lane.focus(entry))
+            except Exception:
+                refocused = False
+    if not refocused and state().get("entry_focus") is False:
         try:
             act.press_keys(["shift", "tab"])
         except Exception as exc:
@@ -360,7 +435,7 @@ def run_scene(act, hand, state: Callable[[], dict],
     out["combo"] = (got_ctrl and got_a) or \
         f"fail (new keyvals {new!r}: ctrl+a did not land)"
 
-    out["atspi"] = "ok" if hand is not None else "skip"
+    out["atspi"] = "ok" if (hand is not None or lane is not None) else "skip"
     return out
 
 
@@ -473,9 +548,39 @@ def main() -> None:
         except NotReady:
             pass  # the first TYPE step still proves focus-by-typing
 
+        # v18: localdive's D-Bus element lane, PINNED to the practice
+        # app's pid (their _roots matches apps by
+        # GetConnectionUnixProcessID, so the walk is on the RIGHT tree
+        # by construction). The lane reads values through the Text
+        # interface, clicks through Action.DoAction, scrolls through
+        # the scrollbar's Value interface and refocuses the entry
+        # through Component.GrabFocus — no coordinates anywhere.
+        scene_lane = None
+        try:
+            geo = state()
+            scene_lane = hand.lane(
+                pid=process.pid, title="DEXIWA practice app",
+                box=(0, 0, int(geo.get("w") or 520),
+                     int(geo.get("h") or 380)))
+        except Exception as exc:
+            err(f"[lane] not built: {exc}")
+        if scene_lane is not None:
+            err(f"[lane] localdive D-Bus element lane pinned to pid "
+                f"{process.pid} (DoAction/Value/GrabFocus; jeepney ok)")
+        elif _is_gnome_wayland():
+            # On GNOME Wayland the old coordinate lanes are PROVEN broken
+            # (the 2026-12-30 run: window-relative rectangles clicked
+            # over nothing). Without the lane the scene cannot honestly
+            # prove its element steps there — an honest skip with the
+            # one-line fix, not a red fail.
+            print("not-ready (the v18 element lane needs its only "
+                  "dependency: pip install jeepney (or sudo pacman -S "
+                  "python-jeepney), then rerun; see TESTING.md 3.2)")
+            return
+
         scene = run_scene(act, hand, state,
                           settle=settle_after_action,
-                          pixel_fallback=True)
+                          pixel_fallback=True, lane=scene_lane)
         # stdout is the verify.sh protocol (the FIRST line is matched by
         # the case): the verdict first, per-step details on stderr only.
         print(verdict_from(scene))
