@@ -302,7 +302,11 @@ class TestScrollPoint:
 
 
 class TestLiveAtspiBusAddress:
-    """v17: only a socket that ACCEPTS a connection is live."""
+    """v17: only a socket that ACCEPTS a connection is live (the GLOB
+    fallback in isolation -- get_address is injected to None because a
+    box with a live launcher would otherwise quite rightly answer
+    GetAddress with the REAL bus and beat these tmp_path sockets; that
+    new GetAddress-first contract is pinned by the V20 class below)."""
 
     def test_returns_the_listening_socket(self, tmp_path):
         import socket as _socket
@@ -313,7 +317,8 @@ class TestLiveAtspiBusAddress:
         srv.bind(str(live))
         srv.listen(1)
         try:
-            got = live_atspi_bus_address(runtime=str(tmp_path))
+            got = live_atspi_bus_address(runtime=str(tmp_path),
+                                        get_address=lambda: None)
             assert got == f"unix:path={live}"
         finally:
             srv.close()
@@ -325,7 +330,8 @@ class TestLiveAtspiBusAddress:
         dead.write_text("not a socket")     # exists, but cannot answer
         (tmp_path / "at-spi2-cc").mkdir()   # a dir with NO socket at all
         try:
-            assert live_atspi_bus_address(runtime=str(tmp_path)) is None
+            assert live_atspi_bus_address(runtime=str(tmp_path),
+                                         get_address=lambda: None) is None
         finally:
             dead.unlink(missing_ok=True)
 
@@ -345,7 +351,8 @@ class TestLiveAtspiBusAddress:
         # connect-test every candidate and pick the one that answers
         _os.utime(dead, (_os.path.getmtime(live) + 100,) * 2)
         try:
-            got = live_atspi_bus_address(runtime=str(tmp_path))
+            got = live_atspi_bus_address(runtime=str(tmp_path),
+                                        get_address=lambda: None)
             assert got == f"unix:path={live}"
         finally:
             srv.close()
