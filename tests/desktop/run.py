@@ -109,30 +109,96 @@ def read_state(state_file: Path) -> dict:
     raise NotReady("the practice app state cannot be read")
 
 
-def live_atspi_bus_address(runtime: str | None = None) -> str | None:
-    """The LIVE at-spi registry address, found WITHOUT trusting env or the
-    session bus: glob the runtime dir's at-spi2 socket dirs and
-    connect-test each one. A socket dir from an outlived login session
-    has no file at all (the 2026-12-30 live warning: "Failed to connect
-    to socket /run/user/1000/at-spi2-328D13/socket: No such file or
-    directory"); a leftover socket FILE from a dead registry refuses
-    the connection (ECONNREFUSED); only the live registry ACCEPTS. The
-    connect test is the whole difference between an address that exists
-    and an address that ANSWERS.
+def _get_a11y_address() -> "str | None":
+    """org.a11y.Bus.GetAddress over the session bus (jeepney only) --
+    the launcher's OWN answer, the exact call the vendored
+    localdive_atspi._bus_address() makes (DBusAddress takes THREE args:
+    without the interface the message carries none and GDBus answers
+    UnknownMethod "Object does not exist at path ...", a failure that
+    looks exactly like a missing object). None when the name has no
+    owner yet (a fresh box before the flip) or D-Bus is not there."""
+    folder = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    session = os.environ.get("DBUS_SESSION_BUS_ADDRESS") \
+        or f"unix:path={folder}/bus"
+    try:
+        from jeepney import DBusAddress, MessageType, new_method_call
+        from jeepney.io.blocking import open_dbus_connection
 
-    Why env/dbus are not enough: AT_SPI_BUS_ADDRESS (v16's drop) is only
-    half the story -- the atk-bridge also consults its ~/.cache/at-spi/
-    bus_<display> cache, which survives registry restarts and sends
-    freshly spawned apps to a dead socket even with a clean env. An
-    explicitly set AT_SPI_BUS_ADDRESS wins over that cache, so the
-    practice app is PINNED to the socket this function proved live.
+        service = DBusAddress("/org/a11y/bus", "org.a11y.Bus",
+                              "org.a11y.Bus")
+        with open_dbus_connection(session) as connection:
+            reply = connection.send_and_get_reply(
+                new_method_call(service, "GetAddress"), timeout=2)
+    except Exception:
+        return None
+    if reply.header.message_type is not MessageType.method_return:
+        return None
+    body = str(reply.body[0]) if reply.body else ""
+    return body or None
+
+
+def _socket_accepts(path: str) -> bool:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            s.connect(path)
+        return True
+    except OSError:
+        return False
+
+
+def live_atspi_bus_address(runtime: str | None = None,
+                            get_address: "Callable[[], str | None] | None" = None,
+                            socket_accepts: "Callable[[str], bool] | None" = None) -> str | None:
+    """The LIVE at-spi bus address, connect-tested. v20: the launcher's
+    own GetAddress is asked FIRST and the glob is only the fallback.
+
+    Why the order matters (the live 2026-12-31 'This app does not show
+    its controls' class): the launcher restarts the a11y bus whenever
+    accessibility flips, and its dbus-daemon child from an earlier
+    generation SURVIVES the launcher -- an ORPHAN socket that still
+    ACCEPTS connections (the v17 connect-test passes!) but serves no
+    registry anyone publishes to. A glob can hand that orphan back as
+    "live"; the practice app pinned to it then publishes its tree onto
+    the orphan while the vendored lane reads the address from the
+    CURRENT launcher's GetAddress -- two buses, and the lane answers
+    'This app does not show its controls to the accessibility service'
+    although the app is running and the code is right. The launcher's
+    own answer is the one truth both sides can agree on: the lane's
+    _bus_address() GetAddresses the SAME thing, so pinning the child
+    from GetAddress puts the app and the lane on ONE bus by
+    construction.
+
+    The answer is connect-tested before it is trusted (a launcher can
+    die between the flip and the pin), and the v17 glob stays for the
+    moment the launcher itself is gone -- now also covering the modern
+    $XDG_RUNTIME_DIR/at-spi/bus[_DISPLAY] layout alongside the classic
+    at-spi2-XXXX/socket one.
     """
+    if get_address is None:
+        get_address = _get_a11y_address
+    if socket_accepts is None:
+        socket_accepts = _socket_accepts
+
+    # 1) the launcher's own answer, connect-tested (the guid= tail is
+    #    dropped: a pin needs the path only)
+    try:
+        answer = get_address() or ""
+    except Exception:
+        answer = ""
+    if answer.startswith("unix:path="):
+        path = answer.split("unix:path=", 1)[1].split(",", 1)[0]
+        if path and socket_accepts(path):
+            return f"unix:path={path}"
+
+    # 2) the v17 glob fallback
     import glob as _glob
 
     base = runtime or os.environ.get(
         "XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     try:
-        paths = _glob.glob(f"{base}/at-spi2-*/socket")
+        paths = _glob.glob(f"{base}/at-spi2-*/socket") \
+            + _glob.glob(f"{base}/at-spi/bus*")
     except Exception:
         return None
 
@@ -143,13 +209,8 @@ def live_atspi_bus_address(runtime: str | None = None) -> str | None:
             return 0.0
 
     for path in sorted(paths, key=_mtime, reverse=True):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(0.5)
-                s.connect(path)
+        if socket_accepts(path):
             return f"unix:path={path}"
-        except OSError:
-            continue
     return None
 
 
@@ -483,11 +544,13 @@ def main() -> None:
     live = live_atspi_bus_address()
     if live:
         os.environ["AT_SPI_BUS_ADDRESS"] = live
-        err(f"[atspi] pinned to the connect-tested live bus socket: {live}")
+        err(f"[atspi] pinned to the connect-tested live bus socket "
+            f"(org.a11y.Bus.GetAddress first, the glob as the fallback): "
+            f"{live}")
     else:
-        err("[atspi] no connect-tested at-spi2 socket found in the runtime "
-            "dir -- the child re-queries org.a11y.Bus (verify 2c checks "
-            "it answers)")
+        err("[atspi] no live bus socket found (the launcher answered "
+            "nothing and the runtime-dir glob connect-tested empty) -- the "
+            "child re-queries org.a11y.Bus (verify 2c checks it answers)")
     try:
         import gi
 
@@ -543,13 +606,16 @@ def main() -> None:
                 "lane (was off; marker recorded; restored on exit)")
     except Exception as exc:
         err(f"[a11y] switch-on failed (the lane will try anyway): {exc}")
-    # re-pin AFTER the flip: the live socket may have moved with the
-    # registry restart the flip can cause — the child must spawn against
-    # the post-flip bus the lane will read.
+    # re-pin AFTER the flip: the flip can move the live socket (the
+    # launcher may restart) -- and the pin must come from the SAME
+    # GetAddress the vendored lane reads, so the app, the lane and the
+    # launcher all land on ONE bus (v20: a glob can hand back an ORPHAN
+    # socket from an earlier launcher generation -- accepting, but
+    # serving no tree the lane can read).
     live = live_atspi_bus_address()
     if live:
         os.environ["AT_SPI_BUS_ADDRESS"] = live
-        err(f"[atspi] re-pinned post-switch: {live}")
+        err(f"[atspi] re-pinned post-switch (GetAddress): {live}")
 
     from dexiwa.platform.settle import settle_after_action
 

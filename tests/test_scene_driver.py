@@ -19,6 +19,10 @@ cua's injected-probe doctrine (the same split the whole repo uses):
   the AT-SPI tree; the window-geometry fallback only without one.
 - live_atspi_bus_address() (v17): only a socket that ACCEPTS a
   connection is live -- an existing-but-dead file is not good enough.
+- live_atspi_bus_address() (v20): the launcher's OWN GetAddress wins
+  over any globbed socket -- an orphan from an earlier launcher
+  generation still accepts connections but serves no tree the lane can
+  read; the glob stays the fallback for a box with no launcher.
 - atspi_value(): the second witness reads the live entry value from the
   tree; None without hands (honest skip); a nameless entry is found by
   ROLE (a GtkEntry's placeholder is not its accessible name).
@@ -347,6 +351,106 @@ class TestLiveAtspiBusAddress:
             srv.close()
             live.unlink(missing_ok=True)
             dead.unlink(missing_ok=True)
+
+
+class TestLiveAtspiBusAddressV20:
+    """v20: the launcher's own GetAddress is the pin's source of truth;
+    the glob is only the fallback (an ORPHAN socket from an earlier
+    launcher generation accepts connections but serves no tree the
+    lane can read -- the 2026-12-31 live 'This app does not show its
+    controls' class)."""
+
+    def test_the_launchers_answer_wins_over_a_newer_orphan(self, tmp_path):
+        import socket as _socket
+
+        # the LIVE socket the launcher named -- older by mtime, but the
+        # launcher's answer is the truth
+        live = tmp_path / "at-spi2-live" / "socket"
+        live.parent.mkdir(parents=True)
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(live))
+        srv.listen(1)
+        # the ORPHAN: newer by mtime, also accepting (an earlier
+        # generation's dbus-daemon child that survived its launcher)
+        orphan = tmp_path / "at-spi2-new" / "socket"
+        orphan.parent.mkdir(parents=True)
+        orph = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        orph.bind(str(orphan))
+        orph.listen(1)
+        import os as _os
+
+        _os.utime(orphan, (_os.path.getmtime(live) + 100,) * 2)
+        try:
+            got = live_atspi_bus_address(
+                runtime=str(tmp_path),
+                get_address=lambda: f"unix:path={live},guid=deadbeef")
+            assert got == f"unix:path={live}"   # guid tail dropped
+        finally:
+            srv.close()
+            live.unlink(missing_ok=True)
+            orph.close()
+            orphan.unlink(missing_ok=True)
+
+    def test_a_dead_answer_falls_back_to_the_glob(self, tmp_path):
+        import socket as _socket
+
+        live = tmp_path / "at-spi2-live" / "socket"
+        live.parent.mkdir(parents=True)
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(live))
+        srv.listen(1)
+        try:
+            # the launcher died between the flip and the pin: its last
+            # answer names a socket that no longer accepts
+            got = live_atspi_bus_address(
+                runtime=str(tmp_path),
+                get_address=lambda: "unix:path=/no/such/socket")
+            assert got == f"unix:path={live}"
+        finally:
+            srv.close()
+            live.unlink(missing_ok=True)
+
+    def test_no_launcher_answer_keeps_the_v17_glob(self, tmp_path):
+        import socket as _socket
+
+        live = tmp_path / "at-spi2-aa" / "socket"
+        live.parent.mkdir(parents=True)
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(live))
+        srv.listen(1)
+        try:
+            assert live_atspi_bus_address(
+                runtime=str(tmp_path), get_address=lambda: None) \
+                == f"unix:path={live}"
+        finally:
+            srv.close()
+            live.unlink(missing_ok=True)
+
+    def test_the_modern_at_spi_layout_is_globrd_too(self, tmp_path):
+        # at-spi2 >= 2.56 pins the socket at $XDG_RUNTIME_DIR/at-spi/bus
+        # (or bus_<display> under X11), not at-spi2-XXXX/socket
+        import socket as _socket
+
+        bus = tmp_path / "at-spi" / "bus_99"
+        bus.parent.mkdir(parents=True)
+        srv = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        srv.bind(str(bus))
+        srv.listen(1)
+        try:
+            assert live_atspi_bus_address(
+                runtime=str(tmp_path), get_address=lambda: None) \
+                == f"unix:path={bus}"
+        finally:
+            srv.close()
+            bus.unlink(missing_ok=True)
+
+    def test_a_garbage_or_non_unix_answer_is_ignored(self, tmp_path):
+        # a tcp: answer or an empty one never becomes a pin
+        assert live_atspi_bus_address(runtime=str(tmp_path),
+                                      get_address=lambda: "tcp:host=") \
+            is None
+        assert live_atspi_bus_address(runtime=str(tmp_path),
+                                      get_address=lambda: "") is None
 
 
 class TestAtspiWitness:

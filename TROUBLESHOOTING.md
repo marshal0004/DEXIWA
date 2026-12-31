@@ -582,3 +582,77 @@ Symptoms and their fixes, from the live b861be6 run (all green except
    (or one manual `gsettings set org.gnome.desktop.interface
    toolkit-accessibility false` — only when NO screen reader is in
    use).
+
+## 17. v20 fixes — the 2026-12-31 live reports (6e's empty tree, the
+orphan socket; the full end-to-end proof on a real at-spi stack)
+
+The two live reports after pulling v19 (both on a healthy-looking
+box: verify ALL GREEN, 734 unit tests, 40/40 e2e, the AT-SPI bus
+answering):
+
+1. **6e still skipped** with the honest note `This app does not show
+   its controls to the accessibility service` — even after
+   `gsettings set org.gnome.desktop.interface toolkit-accessibility
+   true` (which changed nothing: it was already on).
+2. **the user asked about the one `s` in the unit-test line** — that
+   is `tests/test_atspi_hands.py::TestPurity::test_imports_with_no_
+   bindings`, a CONTRACT test for headless boxes that by design
+   skips on a box that HAS the a11y bindings. 734 passed, 1 skipped
+   is the healthy state; it is not a failure.
+
+### The root cause (proven, not guessed)
+
+A sandbox reproduction was built from the REAL distro pieces —
+`at-spi-bus-launcher`, its private `dbus-daemon`, `at-spi2-registryd`,
+Xvfb, dconf — driving the repo's own lane code against the real
+practice app. On a healthy stack the v19 lane reads the app's full
+tree (20 elements: textbox/checkbox/radios/list/button) in ONE pass:
+**the code was right all along; the box's bus state was not.**
+
+The at-spi2 source (`bus/at-spi-bus-launcher.c`) explains how a box
+gets there: every accessibility flip can move the a11y bus, and a
+launcher that dies without its graceful exit path (SIGKILL, a crash,
+a systemd unit restart) leaves its `dbus-daemon` child ALIVE on an
+old socket — an **ORPHAN bus**: it still ACCEPTS connections (the
+v17 connect-test passes!), it even runs its own registry — but it is
+NOT the bus the current launcher answers `GetAddress` for. The v19
+pin globbed the runtime dir (`at-spi2-*/socket`, newest mtime, the
+connect test), so on a box with such an orphan the practice app could
+be pinned onto the orphan while the vendored lane read the CURRENT
+launcher's bus: two buses, `elements=0`, and the lane reports the
+app "does not show its controls" although the app is running and
+publishing — to the wrong bus. Reproduced on the real stack: same
+message, byte for byte; then the v20 pin reads 20 elements on the
+SAME box with the orphan still present.
+
+### The fix (the exact call the vendored lane makes)
+
+`live_atspi_bus_address()` now asks **`org.a11y.Bus.GetAddress` on
+the session bus FIRST** — the launcher's OWN answer, the exact call
+the vendored `localdive_atspi._bus_address()` makes (down to the
+three-argument `DBusAddress`: without the interface in the message
+GDBus answers `UnknownMethod "Object does not exist at path"`),
+connect-tests it, and only falls back to the glob (which now also
+covers the modern `$XDG_RUNTIME_DIR/at-spi/bus[_DISPLAY]` socket
+layout of at-spi2 >= 2.56 alongside the classic at-spi2-XXXX one).
+App, lane and launcher then land on ONE bus by construction — the
+orphan can still accept connections all it wants; nobody asks it
+anymore. Pinned in `tests/test_scene_driver.py`
+(TestLiveAtspiBusAddressV20: the launcher's answer beats a newer
+orphan, a dead answer falls back, the glob survives, the new layout
+is covered, garbage answers never become pins).
+
+### The one-time cleanup for an already-poisoned box
+
+The v19 marker discipline covers every flip DEXIWA makes from now
+on; it cannot know who flipped the flag in the v18 era. If the box
+still misbehaves after pulling v20, clean the old state once:
+
+```sh
+gsettings set org.gnome.desktop.interface toolkit-accessibility false
+rm -rf ~/.cache/at-spi          # the atk-bridge's stale bus cache
+systemctl --user restart at-spi-dbus-bus.service   # or log out/in
+```
+
+Afterwards: the cat starts fast (no Qt bridge at startup → no
+`registerApplication` block), and 6e pins from GetAddress.
