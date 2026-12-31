@@ -656,3 +656,17 @@ systemctl --user restart at-spi-dbus-bus.service   # or log out/in
 
 Afterwards: the cat starts fast (no Qt bridge at startup → no
 `registerApplication` block), and 6e pins from GetAddress.
+
+## 18. v21 fix — `python3 -m dexiwa` (the 2026-12-31 live report, right
+after the ALL-GREEN verify)
+
+The report: verify 40/40 ALL GREEN, then
+`python3 -m dexiwa` died with "No module named dexiwa.__main__; 'dexiwa'
+is a package and cannot be directly executed". Section 16 above had
+already promised this exact command as the healing command for the
+toolkit-accessibility flag — the package just never had a
+`__main__.py`. The fix: `dexiwa/__main__.py` forwards to
+`dexiwa.main:main` (the same function the console script and
+`python3 -m dexiwa.main` use). Pinned in
+`tests/test_entrypoint_alias.py` (import has no side effects; the
+alias is the console-script target; a fresh interpreter resolves it).

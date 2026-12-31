@@ -204,7 +204,8 @@ box with xdotool/wmctrl/scrot.
 ## Run
 
 ```bash
-python -m dexiwa.main            # Dexter on screen; mic on (terminal input if mic dead)
+python3 -m dexiwa                # Dexter on screen; mic on (terminal input if mic dead)
+python3 -m dexiwa.main           # same thing — the explicit-module form also works
 python -m dexiwa.main --headless # pure terminal chat
 python -m dexiwa.main --check    # environment self-test
 python -m dexiwa.main --no-mic   # GUI cat, but type to him in the terminal
