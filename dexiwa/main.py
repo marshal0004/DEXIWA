@@ -429,6 +429,18 @@ def main(argv=None) -> int:
     # build_agent, --check). Exported vars always win over the file.
     loaded_keys = load_keys_env()
     cfg = get_config()
+    # v19: heal an accessibility leftover at entry (mimik #275's crash
+    # recovery): a killed element-lane run can leave
+    # org.a11y.Status.IsEnabled=true behind, and every later Qt app (this
+    # cat included) then loads its at-spi bridge and can block at startup.
+    # Cheap no-op without our marker; never touches a screen-reader user's
+    # state. run_gui repeats it before Qt for direct callers.
+    try:
+        from .platform.atspi import a11y_restore
+
+        a11y_restore()
+    except Exception:
+        pass
     if "--check" in argv:
         return run_check(cfg)
     headless = "--headless" in argv or not has_display()

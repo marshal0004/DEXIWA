@@ -465,7 +465,8 @@ def main() -> None:
     # lane answered 'no element matches Enable sync'. Drop it BEFORE any
     # atspi use and BEFORE the app spawns (the child inherits the repaired
     # env, so it re-queries org.a11y.Bus and lands on the live registry).
-    from dexiwa.platform.atspi import drop_dead_atspi_env
+    from dexiwa.platform.atspi import (
+        a11y_restore, a11y_switch_on, drop_dead_atspi_env)
 
     if drop_dead_atspi_env():
         err("[atspi] stale AT_SPI_BUS_ADDRESS dropped (dead socket; "
@@ -521,6 +522,35 @@ def main() -> None:
               "org.gnome.desktop.interface toolkit-accessibility true)")
         return
 
+    # v19 (mimik #245/#275, copied semantics — the "cat is not appearing"
+    # root cause): the vendored lane's _bus_address() flips
+    # org.a11y.Status.IsEnabled on the FIRST lane run and at-spi PERSISTS
+    # that in toolkit-accessibility — every later Qt app (the cat itself
+    # included) then loads its at-spi bridge, and Qt's
+    # AtSpiAdaptor::registerApplication BLOCKS (waitForFinished) against a
+    # dead bus: the PyQt window never shows. The flip now happens HERE,
+    # recorded by a marker file and RESTORED in the finally below (and
+    # healed at the cat's next start, before Qt reads the state).
+    # It must also happen BEFORE the pin and BEFORE the app spawns: the
+    # flip can (re)start the at-spi registry, and the practice app below
+    # has to land on the SAME post-flip bus as the lane's own GetAddress
+    # (the v18 stranding race: the app kept the pre-flip socket, its tree
+    # never landed, the lane read came back EMPTY, and the skip blamed
+    # jeepney while jeepney was importable).
+    try:
+        if a11y_switch_on():
+            err("[a11y] org.a11y.Status.IsEnabled flipped ON for the element "
+                "lane (was off; marker recorded; restored on exit)")
+    except Exception as exc:
+        err(f"[a11y] switch-on failed (the lane will try anyway): {exc}")
+    # re-pin AFTER the flip: the live socket may have moved with the
+    # registry restart the flip can cause — the child must spawn against
+    # the post-flip bus the lane will read.
+    live = live_atspi_bus_address()
+    if live:
+        os.environ["AT_SPI_BUS_ADDRESS"] = live
+        err(f"[atspi] re-pinned post-switch: {live}")
+
     from dexiwa.platform.settle import settle_after_action
 
     tmp = tempfile.mkdtemp(prefix="dexiwa-scene-")
@@ -555,13 +585,24 @@ def main() -> None:
         # interface, clicks through Action.DoAction, scrolls through
         # the scrollbar's Value interface and refocuses the entry
         # through Component.GrabFocus — no coordinates anywhere.
+        # v19: the app's atk-bridge registers its tree a moment AFTER its
+        # window appears (the v18 read had ONE 1.5 s attempt at the worst
+        # possible moment and its empty result became the "needs jeepney"
+        # lie); the driver now gives the bridge up to 6 s (the practice
+        # app's own wait_for doctrine, 0.2 s cadence), and every attempt
+        # records hand.lane_note for the honest skip below.
         scene_lane = None
         try:
             geo = state()
-            scene_lane = hand.lane(
-                pid=process.pid, title="DEXIWA practice app",
-                box=(0, 0, int(geo.get("w") or 520),
-                     int(geo.get("h") or 380)))
+            box = (0, 0, int(geo.get("w") or 520),
+                   int(geo.get("h") or 380))
+            try:
+                scene_lane = wait_for(
+                    lambda: hand.lane(pid=process.pid,
+                                      title="DEXIWA practice app", box=box),
+                    6, "the element lane could not read the practice app")
+            except NotReady:
+                scene_lane = None
         except Exception as exc:
             err(f"[lane] not built: {exc}")
         if scene_lane is not None:
@@ -572,10 +613,23 @@ def main() -> None:
             # (the 2026-12-30 run: window-relative rectangles clicked
             # over nothing). Without the lane the scene cannot honestly
             # prove its element steps there — an honest skip with the
-            # one-line fix, not a red fail.
-            print("not-ready (the v18 element lane needs its only "
-                  "dependency: pip install jeepney (or sudo pacman -S "
-                  "python-jeepney), then rerun; see TESTING.md 3.2)")
+            # REAL reason (v19: the v18 message guessed "needs jeepney"
+            # even on the live run where jeepney WAS importable and the
+            # actual failure was hidden by the lane's swallowed error).
+            note = (getattr(hand, "lane_note", "") or "").strip()
+            try:
+                jeepney = __import__("jeepney")   # the lane's only dependency
+                jeepney_missing = not bool(jeepney)
+            except Exception:
+                jeepney_missing = True
+            if jeepney_missing:
+                print("not-ready (the v18 element lane needs its only "
+                      "dependency: pip install jeepney (or sudo pacman -S "
+                      "python-jeepney), then rerun; see TESTING.md 3.2)")
+            else:
+                print(f"not-ready (the v18 element lane could not read the "
+                      f"practice window: {note or 'no reason recorded'} — "
+                      f"rerun with --keep for the per-step diagnostics)")
             return
 
         scene = run_scene(act, hand, state,
@@ -590,6 +644,15 @@ def main() -> None:
             print(f"[keep] artifacts: {tmp}")
     finally:
         end(process)
+        # v19: mimik #275 switch_back — the desktop must look the same
+        # after the scene driver as before it (the marker written by
+        # a11y_switch_on above is the proof we flipped it).
+        try:
+            if a11y_restore():
+                err("[a11y] org.a11y.Status.IsEnabled restored OFF "
+                    "(the pre-lane state; marker cleared)")
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

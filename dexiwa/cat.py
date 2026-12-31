@@ -646,6 +646,23 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
     """
     if not has_display():
         raise RuntimeError("no DISPLAY/WAYLAND_DISPLAY: use --headless")
+    # v19 (mimik #275's crash recovery, before Qt reads the state): a killed
+    # element-lane run can leave org.a11y.Status.IsEnabled=true behind — at-spi
+    # persists that in toolkit-accessibility, Qt then loads its at-spi bridge
+    # at QApplication construction, and Qt's AtSpiAdaptor::registerApplication
+    # BLOCKS (waitForFinished, qtbase source) against a dead bus: the cat
+    # would never appear (the live report this heals). The marker file the
+    # lane writes is the proof WE flipped it; restoring now, before any
+    # PyQt6 import, brings the desktop back to its pre-lane state. A state
+    # we did not flip (a screen-reader user's) is never touched.
+    try:
+        from .platform.atspi import a11y_restore
+
+        if a11y_restore():
+            print("[a11y] leftover accessibility switch healed "
+                  "(org.a11y.Status.IsEnabled restored OFF before Qt)")
+    except Exception:
+        pass
     # Reference-app platform choice (dexter-code/opensky are Electron: they
     # render through XWayland on Linux, where window positioning works).
     # Set BEFORE any PyQt6 import: the QPA platform is picked at load time.

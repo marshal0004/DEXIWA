@@ -516,3 +516,69 @@ Symptoms and their fixes, from the live `6e fail` run (click
    the module; 15 tests prove the reader, the pid matching, the
    coordinate projection, `invoke`, `set_text` and `set_value` —
    the exact code 6e drives on the live desktop.
+
+## 16. v19 fixes — the 2026-12-31 live reports (the cat not appearing;
+6e `not-ready` while jeepney WAS importable)
+
+Symptoms and their fixes, from the live b861be6 run (all green except
+6e, plus "my cat is not appearing"):
+
+1. **the cat not appearing — ROOT CAUSE, reference-verified** — the v18
+   lane's vendored `_bus_address()` flips `org.a11y.Status.IsEnabled`
+   true as a screen reader does, and NOTHING ever flipped it back (the
+   reference that code came from is a short-lived CLI; dexiwa is a
+   desktop app). at-spi PERSISTS that flip in the
+   `toolkit-accessibility` key of `org.gnome.desktop.interface`
+   (documented in the same class by mimik #245: it survives quitting,
+   logging out, even uninstalling). Every later Qt app then loads its
+   at-spi bridge at QApplication construction — and Qt's
+   `AtSpiAdaptor::registerApplication()` does a BLOCKING
+   `reply.waitForFinished()` (qtbase source, "TODO: make this async"),
+   so a wedged or dead at-spi bus makes a PyQt app hang before its
+   first window: the cat never appears, with no Python traceback. The
+   same hang class hit cua's driver (trycua/cua#4894: "Qt applications
+   hang at launch ... QAtSpiDBusConnection::connectA11yBus").
+2. **THE FIX — mimik #275's lifecycle, copied verbatim in substance**
+   (`dexiwa/platform/atspi.py`: `a11y_switch_on` / `a11y_restore`):
+   - switch on ONLY when `IsEnabled` reads False, and write a marker
+     file (`~/.cache/dexiwa/a11y-on.marker`) — the crash record that
+     WE flipped it, not a screen-reader user;
+   - restore on exit (the scene driver's finally + atexit; a screen
+     reader that appeared meanwhile keeps the bus on);
+   - the marker survives a kill: the cat's `run_gui` and `main` heal
+     the leftover BEFORE Qt reads the state — the crashed-run recovery
+     mimik ships.
+   `tests/test_a11y_switch.py` (12 tests) pins every branch hermetically.
+3. **6e `not-ready (needs jeepney)` while jeepney WAS importable** —
+   two real defects hid behind that lying message:
+   - `Lane.read()` swallowed every exception (`except Exception: pass`),
+     so a dead bus read returned `[]` and the skip GUESSED "jeepney".
+     v19 copies localdive's own `TreeSource.snapshot` pattern: the
+     exception lands in the note ("The controls of this window cannot
+     be read: ..."), `AtspiHands.lane_note` carries it out, and the
+     skip prints the REAL reason (`needs jeepney` is reserved for the
+     one case it is actually true);
+   - the flip race: the switch happened AFTER the practice app spawned
+     (inside the lane's first read), so a registry restart stranding
+     the app on the pre-flip socket left its tree unpublished and the
+     lane read empty. v19 switches accessibility on BEFORE the socket
+     pin and BEFORE the app spawns, then RE-pins the live socket so
+     the app, the driver and the lane all land on the same post-flip
+     bus; the lane build also gets 6 s of patience (the practice app's
+     own `wait_for` doctrine) for the bridge's asynchronous
+     registration.
+4. **the app's active-window lane was dead code** — the v18 glue called
+   `ld.discover_active_window()`, a function that NEVER EXISTED in the
+   vendored module (AttributeError, swallowed: `click_element` always
+   silently fell back to coordinates in the live cat). v19 routes the
+   no-anchor lane through the old lane's own `_active_window` gi walk
+   (live since v13) and pins the hand-off in
+   `tests/test_atspi_hands.py` (the lane builds, the factory switches
+   a11y BEFORE the vendored flip — the order is the whole fix).
+5. **the desktop hygiene rule the lane now follows** — after any
+   dexiwa run the desktop looks the same as before it: `IsEnabled`
+   restored, marker cleared. If a killed run ever leaves the flag on
+   anyway, the next `python3 -m dexiwa` heals it before Qt reads it
+   (or one manual `gsettings set org.gnome.desktop.interface
+   toolkit-accessibility false` — only when NO screen reader is in
+   use).

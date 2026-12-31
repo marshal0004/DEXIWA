@@ -56,11 +56,13 @@ case that defeats it.
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 #: JARVIS core/screenview.py budgets (transplanted verbatim).
@@ -562,6 +564,166 @@ def _lane_module() -> Any:
     return _LANE_MODULE
 
 
+# ---------------------------------------------------------------------------
+# v19: the accessibility lifecycle (mimik #245/#275, copied semantics).
+#
+# The vendored lane's own _bus_address() flips org.a11y.Status.IsEnabled
+# on, as a screen reader does (localdive is a short-lived CLI, where that
+# is fine). at-spi PERSISTS that flip in the toolkit-accessibility key of
+# org.gnome.desktop.interface, and a desktop where the cat left it on is
+# a changed desktop (mimik #245, measured: +20% PSS on a Chromium browser
+# with a listener, and every Qt app loads its at-spi bridge). For the cat
+# itself that bridge is a startup hazard: Qt's AtSpiAdaptor::
+# registerApplication() does a BLOCKING reply.waitForFinished() (Qt source,
+# qtbase src/gui/accessible/linux/atspiadaptor.cpp: "TODO: make this
+# async"), so a wedged or dead at-spi bus makes a PyQt app hang before its
+# first window -- the live "my cat is not appearing" report, the same
+# stack cua's driver hit (trycua/cua#4894: Qt applications hang at launch
+# in QAtSpiDBusConnection::connectA11yBus).
+#
+# mimik's #275 lifecycle, verbatim in substance:
+#   * switch_on:  flip ONLY when IsEnabled reads False, and write a marker
+#     file (the crash record that we -- not a screen-reader user -- flipped
+#     it); a state we did not flip is never touched;
+#   * restore:   with our marker present, put IsEnabled back OFF unless a
+#     screen reader appeared meanwhile (ScreenReaderEnabled), and clear the
+#     marker; without the marker, do nothing at all;
+#   * the marker survives a kill: the next dexiwa start heals the leftover
+#     before Qt reads the state (cat.py run_gui / main.py main).
+# The switch happens BEFORE the vendored read (run.py and the lane factory
+# order it that way), so the vendored module's own unconditional flip never
+# lands unrecorded.
+# ---------------------------------------------------------------------------
+
+#: the crash record: "dexiwa flipped accessibility on and owes a restore".
+_A11Y_MARKER = Path(
+    os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")) \
+    / "dexiwa" / "a11y-on.marker"
+#: True once atexit(a11y_restore) is registered (the production path only).
+_A11Y_RESTORE_HOOKED = False
+
+
+def _a11y_connect() -> Any:
+    """A jeepney connection to the SESSION bus, or None (never raises)."""
+    ld = _lane_module()
+    if ld is None:
+        return None
+    folder = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    session = os.environ.get("DBUS_SESSION_BUS_ADDRESS") \
+        or f"unix:path={folder}/bus"
+    try:
+        return ld.open_dbus_connection(session)
+    except Exception:
+        return None
+
+
+def _a11y_status(bus: Any, name: str) -> Optional[bool]:
+    """Get an org.a11y.Status property (mimik's status()); None when the
+    answer cannot be read -- the caller then touches nothing."""
+    ld = _lane_module()
+    if bus is None or ld is None:
+        return None
+    props = ld.DBusAddress("/org/a11y/bus", "org.a11y.Bus").with_interface(
+        "org.freedesktop.DBus.Properties")
+    try:
+        reply = bus.send_and_get_reply(
+            ld.new_method_call(props, "Get", "ss",
+                               ("org.a11y.Status", name)),
+            timeout=2)
+    except Exception:
+        return None
+    if reply.header.message_type is not ld.MessageType.method_return:
+        return None
+    variant = reply.body[0] if reply.body else None
+    if isinstance(variant, tuple) and len(variant) == 2:
+        return bool(variant[1])
+    return None
+
+
+def _a11y_set(bus: Any, on: bool) -> bool:
+    """Set IsEnabled (the exact call the vendored _bus_address() makes)."""
+    ld = _lane_module()
+    if bus is None or ld is None:
+        return False
+    props = ld.DBusAddress("/org/a11y/bus", "org.a11y.Bus").with_interface(
+        "org.freedesktop.DBus.Properties")
+    try:
+        reply = bus.send_and_get_reply(
+            ld.new_method_call(props, "Set", "ssv",
+                               ("org.a11y.Status", "IsEnabled",
+                                ("b", bool(on)))),
+            timeout=2)
+    except Exception:
+        return False
+    return reply.header.message_type is ld.MessageType.method_return
+
+
+def a11y_switch_on(marker: "Path | None" = None,
+                   connect: "Callable[[], Any] | None" = None) -> bool:
+    """Flip org.a11y.Status.IsEnabled on ONLY when it reads False (mimik
+    #275 switch_on). Writes the marker file (the crash record) and registers
+    the atexit restore once. Returns True when the desktop is accessibility-
+    on BECAUSE OF US; a screen-reader user's True is never touched."""
+    global _A11Y_RESTORE_HOOKED
+    marker = Path(marker) if marker is not None else _A11Y_MARKER
+    if marker.exists():
+        return True                      # already on by an earlier dexiwa run
+    bus = _a11y_connect() if connect is None else connect()
+    if bus is None:
+        return False
+    try:
+        if _a11y_status(bus, "IsEnabled") is not False:
+            return False   # someone else's state (or unreadable): never touch
+        if not _a11y_set(bus, True):
+            return False
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("", encoding="utf-8")   # the crash record
+        except OSError:
+            pass
+        if not _A11Y_RESTORE_HOOKED and connect is None:
+            _A11Y_RESTORE_HOOKED = True
+            atexit.register(a11y_restore)
+        return True
+    finally:
+        closer = getattr(bus, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
+
+def a11y_restore(marker: "Path | None" = None,
+                 connect: "Callable[[], Any] | None" = None) -> bool:
+    """Put IsEnabled back OFF when OUR marker says we flipped it (mimik
+    #275 switch_back): a screen reader that appeared meanwhile keeps the
+    bus on; without our marker nothing is touched. Returns True when a
+    leftover was healed."""
+    marker = Path(marker) if marker is not None else _A11Y_MARKER
+    if not marker.exists():
+        return False          # we did not flip it -- nothing to restore
+    bus = _a11y_connect() if connect is None else connect()
+    if bus is None:
+        return False          # the marker stays: the next start retries
+    try:
+        # a screen reader keeps the bus on (mimik's guard, verbatim)
+        if _a11y_status(bus, "ScreenReaderEnabled") is not True:
+            _a11y_set(bus, False)
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+        return True
+    finally:
+        closer = getattr(bus, "close", None)
+        if callable(closer):
+            try:
+                closer()
+            except Exception:
+                pass
+
+
 #: DEXIWA role words (the brain's vocabulary, ROLE_* above) onto the
 #: localdive role names the vendored reader emits (a11y/types.py ROLES).
 _LANE_ROLE_WORDS = {
@@ -613,8 +775,14 @@ class Lane:
             if found:
                 self._elements, self._note = list(found), note
                 self._read_at = self._clock()
-        except Exception:
-            pass  # the old lanes take over; the note keeps the reason
+            else:
+                self._note = note or "no controls found"
+        except Exception as exc:
+            # v19: the reference's OWN pattern (TreeSource.snapshot): the
+            # reason lands in the note, never in a swallowed silence -- the
+            # v18 `except Exception: pass` here is what let a dead bus print
+            # "needs jeepney" while jeepney was importable.
+            self._note = f"The controls of this window cannot be read: {exc}"
         return self._elements
 
     @property
@@ -701,18 +869,22 @@ class _BoxWindows:
 
 def _default_lane_factory() -> Optional[Lane]:
     """The production lane factory hands() builds (v18): localdive's
-    generic ACTIVE-window lane when jeepney imports, else None (the lane
-    stays off and the old coordinate lanes carry on, exactly as before
-    v18). Injectable so the unit tests pin the lane-first paths."""
-    ld = _lane_module()
-    if ld is None:
+    ACTIVE-window lane when jeepney imports, else None. Injectable so the
+    unit tests pin the lane-first paths.
+
+    v19: the ACTIVE window comes from the SAME gi walk the old lane uses
+    (AtspiHands._active_window, live since v13) -- the v18 glue called
+    ld.discover_active_window(), a function that NEVER EXISTED in the
+    vendored module (AttributeError, swallowed: the app's lane was dead
+    code and click_element silently always fell back to coordinates).
+    The a11y switch happens FIRST, so the vendored read's own IsEnabled
+    flip is always preceded by the marker that a11y_restore() needs
+    (mimik #275 -- the order is the whole fix)."""
+    if _lane_module() is None:
         return None
     try:
-        probe = ld.AtspiSource(windows=_BoxWindows(ld.Window(id=0)))
-        window = ld.discover_active_window(probe)
-        if window is None:
-            return None
-        return Lane(ld.AtspiSource(windows=_BoxWindows(window)), window)
+        a11y_switch_on()          # the marker BEFORE the vendored flip
+        return AtspiHands(actuator=None).lane()
     except Exception:
         return None
 
@@ -732,6 +904,9 @@ class AtspiHands:
         # production singleton passes _default_lane_factory.
         self._lane_factory = lane_factory
         self._lane: Optional[Lane] = None
+        # v19: WHY the last lane() failed -- the honest skip the scene
+        # driver prints instead of the v18 "needs jeepney" guess.
+        self.lane_note = ""
 
     def lane(self, pid: int = 0, title: str = "",
              box: tuple[int, int, int, int] | None = None) -> Optional[Lane]:
@@ -739,12 +914,18 @@ class AtspiHands:
 
         With pid/title the walk is PINNED to that app (their _roots matches
         apps by GetConnectionUnixProcessID — the wrong-window failure
-        class is gone); without an anchor the ACTIVE window is discovered
-        over the same bus. None when the lane is unavailable (jeepney
-        missing, bus silent) — the caller then uses the old lanes.
+        class is gone); without an anchor the ACTIVE window comes from the
+        old lane's own gi walk (v19 — the v18 glue here called
+        ld.discover_active_window(), which never existed in the vendored
+        module). None when the lane is unavailable, and lane_note says
+        WHY (v19: jeepney missing, bus silent, tree unpublished — the
+        caller's skip then prints the reason instead of guessing).
         """
+        self.lane_note = ""
         ld = _lane_module()
         if ld is None:
+            self.lane_note = ("the vendored localdive lane module is "
+                              "unavailable (pip install jeepney)")
             return None
         try:
             if pid or title:
@@ -752,20 +933,33 @@ class AtspiHands:
                     id=0, title=title or "", pid=int(pid or 0),
                     box=box or (0, 0, 0, 0), focused=True)
             else:
-                probe = ld.AtspiSource(windows=_BoxWindows(
-                    ld.Window(id=0)), clock=self._clock)
-                window = ld.discover_active_window(probe)
-                if window is None:
+                # v19: the REAL active-window discovery — the same gi walk
+                # the old lane's look() uses (live since v13), feeding the
+                # vendored walk its window (title + extents).
+                bus = self._resolve_bus()
+                node, _app = (self._active_window(bus.desktop())
+                              if bus is not None else (None, ""))
+                if node is None:
+                    self.lane_note = ("no active window to pin the lane to "
+                                      "(the AT-SPI binding sees none)")
                     return None
+                window = ld.Window(
+                    id=0, title=(_node_name(node) or ""),
+                    pid=0, box=_extents(node), focused=True)
             lane = Lane(ld.AtspiSource(windows=_BoxWindows(window),
                                        clock=self._clock), window,
                         clock=self._clock)
             # honest construction: a lane that cannot read the window's
             # tree (bus silent, jeepney's bus address unreachable, the
             # app never published) is NO lane — the old lanes then carry
-            # on (and the scene driver honestly skips on GNOME Wayland).
-            return lane if lane.read() else None
-        except Exception:
+            # on (and the scene driver honestly skips on GNOME Wayland);
+            # v19 records the REASON for that skip in lane_note.
+            if lane.read():
+                return lane
+            self.lane_note = lane.note or "the window's tree is not published"
+            return None
+        except Exception as exc:
+            self.lane_note = f"lane construction failed: {exc}"
             return None
 
     # ---------- availability ----------

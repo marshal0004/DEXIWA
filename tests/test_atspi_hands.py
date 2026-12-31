@@ -600,3 +600,65 @@ class TestLaneOverVendoredBus:
         # honest construction: a lane whose read cannot reach the bus is
         # no lane at all -- the old lanes carry on, 6e honestly skips.
         assert hands.lane(pid=4242, title="x") is None
+
+    def test_the_active_window_lane_builds_through_the_real_gi_walk(
+            self, monkeypatch):
+        """v19: the no-anchor lane() — the ACTIVE-window discovery the v18
+        glue faked with ld.discover_active_window(), a function that NEVER
+        EXISTED in the vendored module (AttributeError, swallowed: the
+        app's lane was dead code, click_element always fell back to
+        coordinates). The real path: the old lane's own _active_window gi
+        walk feeds the vendored read its window (title + extents)."""
+        from dexiwa.platform import atspi as atspi_mod
+        from dexiwa.platform import localdive_atspi as ld
+        from tests.test_localdive_atspi import FakeBus, tree
+
+        fake = FakeBus([tree()])
+        monkeypatch.setattr(ld, "open_dbus_connection", lambda addr: fake)
+        monkeypatch.setattr(ld, "_bus_address", lambda: "unix:path=/x")
+        monkeypatch.setattr(ld.time, "sleep", lambda seconds: None)
+
+        # the gi side: an app whose ACTIVE window is named like the vendored
+        # fake tree's frame (" Files ") -- the old walk finds it by STATE_ACTIVE
+        frame = FakeNode("frame", " Files ",
+                        states=("STATE_ACTIVE", "STATE_ENABLED"))
+        app = FakeNode("application", "pcmanfm", children=[frame])
+        monkeypatch.setattr(atspi_mod, "_real_bus", lambda: make_bus([app]))
+
+        hands = AtspiHands(actuator=FakeActuator())
+        lane = hands.lane()          # NO pid, NO title: the discovery path
+
+        assert lane is not None
+        assert lane.find("Dark mode", role="checkbox") is not None
+        assert hands.lane_note == ""       # success carries no note
+
+    def test_the_production_factory_switches_a11y_first_then_builds(
+            self, monkeypatch):
+        """v19: _default_lane_factory — the marker must be written BEFORE
+        the vendored read's own unconditional IsEnabled flip (mimik #275:
+        the order is the whole fix), and the lane builds through the real
+        gi-walk discovery."""
+        from dexiwa.platform import atspi as atspi_mod
+        from dexiwa.platform import localdive_atspi as ld
+        from tests.test_localdive_atspi import FakeBus, tree
+
+        fake = FakeBus([tree()])
+        monkeypatch.setattr(ld, "open_dbus_connection", lambda addr: fake)
+        monkeypatch.setattr(ld, "_bus_address", lambda: "unix:path=/x")
+        monkeypatch.setattr(ld.time, "sleep", lambda seconds: None)
+
+        frame = FakeNode("frame", " Files ",
+                        states=("STATE_ACTIVE", "STATE_ENABLED"))
+        app = FakeNode("application", "pcmanfm", children=[frame])
+        monkeypatch.setattr(atspi_mod, "_real_bus", lambda: make_bus([app]))
+
+        order: list[str] = []
+        monkeypatch.setattr(atspi_mod, "a11y_switch_on",
+                            lambda: order.append("switch") or True)
+
+        lane = atspi_mod._default_lane_factory()
+
+        assert order == ["switch"]      # the marker BEFORE the vendored flip
+        assert lane is not None
+        assert lane.find("Dark mode", role="checkbox") is not None
+
