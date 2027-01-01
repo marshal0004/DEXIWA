@@ -233,6 +233,21 @@ class Config:
     uitars_min_image_tokens: int = 1024       # mirror --image-min-tokens
     uitars_max_image_tokens: int = 1536       # mirror --image-max-tokens
 
+    # ---- v22: the preflight (auto-start the hands' backends) ----
+    # The 2027-01-01 live law (user): when dexiwa starts (mic or --no-mic),
+    # every backend it needs starts with it, in the background. The VLA
+    # hand's llama-server is autodiscovered (these paths first, then
+    # ~/llama/*/llama-server newest, then PATH; models under
+    # ~/models/ui-tars/) and spawned detached with the #16842 no-resize
+    # flags. Escape: --no-preflight, or preflight_enabled=False.
+    preflight_enabled: bool = True
+    preflight_a11y: bool = True       # the v19 lifecycle; screen readers untouched
+    uitars_llama_bin: str = ""        # "" = autodiscover
+    uitars_model_file: str = ""       # "" = autodiscover ~/models/ui-tars/
+    uitars_mmproj_file: str = ""      # "" = autodiscover (mmproj*.gguf)
+    uitars_server_extra_args: str = "-ngl 99 -c 4096"
+    uitars_start_timeout_s: float = 150.0
+
     db_path: str = field(init=False, default="")
     memory_path: str = field(init=False, default="")
 

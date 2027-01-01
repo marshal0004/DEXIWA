@@ -228,6 +228,19 @@ def run_check(cfg) -> int:
 
     from .speech import pick_player  # noqa: F401  (used in the player check)
 
+    # v22: the preflight REPORT (dry -- --check never spawns servers)
+    try:
+        from .preflight import run_preflight
+
+        report = run_preflight(cfg, spawn=False, quiet=True)
+        for section in ("uitars", "a11y", "brain", "portal", "ydotool"):
+            if section in report:
+                value = report[section]
+                text = value[1] if isinstance(value, tuple) else value
+                print(f"[preflight] {section}: {text}")
+    except Exception as exc:  # noqa: BLE001 - the check never crashes
+        print(f"[preflight] report failed: {exc}")
+
     client = OllamaClient(cfg.ollama_url)
     ok = True
     print("== DEXIWA environment check ==")
@@ -443,6 +456,16 @@ def main(argv=None) -> int:
         pass
     if "--check" in argv:
         return run_check(cfg)
+    # v22: the preflight -- every backend the hands need, started WITH the
+    # cat (the user's law: mic or --no-mic, never a manual pre-step). The
+    # 2027-01-01 live run had eyes but no hands because nobody started
+    # llama-server; now it is discovery + spawn + health-wait, in the
+    # background, before the tools register. --no-preflight escapes.
+    if "--no-preflight" not in argv \
+            and getattr(cfg, "preflight_enabled", True):
+        from .preflight import run_preflight
+
+        run_preflight(cfg)
     headless = "--headless" in argv or not has_display()
     # v7: the conversation log — everything the cat hears/thinks/does/says,
     # to conversation.txt in the current directory AND (for the previously

@@ -409,13 +409,21 @@ _OPENAI_MSG_KEYS = frozenset(
     {"role", "content", "tool_calls", "tool_call_id", "name"})
 
 
-def _fix_tool_call(call: dict, idx: int) -> dict:
+def _fix_tool_call(call: dict, idx: int, keep_signature: bool = False) -> dict:
     """One tool_call -> strict OpenAI shape.
 
     Ollama's reply carries no ``id`` (and no ``type``) on tool calls --
     optional for Ollama, REQUIRED by the OpenAI spec and enforced by
     Google's compat layer with a 400. Synthesize a stable id
     (``call_<n>_<idx>``) so the tool message can reference it back.
+
+    v22 (live 2027-01-01, the user's log): Gemini 3+ models attach the
+    thought signature at ``extra_content.google.thought_signature`` on
+    each tool call (Google's OpenAI-compat wire format, Dec 2026) and
+    REJECT the next request without it: "Function call is missing a
+    thought_signature in functionCall parts". keep_signature=True
+    (google providers only -- strict providers reject unknown
+    tool-call fields) passes ``extra_content`` through verbatim.
     """
     call = dict(call)
     fn = call.get("function")
@@ -435,12 +443,17 @@ def _fix_tool_call(call: dict, idx: int) -> dict:
     cid = str(call.get("id") or "").strip()
     call["id"] = cid or f"call_{idx}"
     call["type"] = str(call.get("type") or "function")
-    return {"id": call["id"], "type": call["type"],
-            "function": {"name": call["function"]["name"],
-                         "arguments": call["function"]["arguments"]}}
+    fixed = {"id": call["id"], "type": call["type"],
+             "function": {"name": call["function"]["name"],
+                          "arguments": call["function"]["arguments"]}}
+    extra = call.get("extra_content")
+    if keep_signature and isinstance(extra, dict) and extra:
+        fixed["extra_content"] = extra
+    return fixed
 
 
-def _sanitize_openai_history(messages: list[dict]) -> list[dict]:
+def _sanitize_openai_history(messages: list[dict],
+                             google: bool = False) -> list[dict]:
     """Normalize an Ollama-shaped chat history into STRICT OpenAI JSON.
 
     v13.1 F1 (live fix 2026-12-28): local Ollama happily echoes back what
@@ -469,6 +482,13 @@ def _sanitize_openai_history(messages: list[dict]) -> list[dict]:
       before it, content forced to a string
     - content dict/list -> JSON text (string content passes through)
     - non-OpenAI keys dropped
+
+    v22 (live 2027-01-01): google=True ALSO preserves each call's
+    ``extra_content`` (Gemini's thought_signature carrier) and, when an
+    assistant turn's calls carry none (the failover case -- a call the
+    LOCAL ollama brain made, then the chain switched to google), stamps
+    the FIRST call with Google's documented placeholder
+    ``skip_thought_signature_validator`` so the round is accepted.
     """
     out: list[dict] = []
     pending_ids: list[str] = []          # ids the assistant just offered
@@ -482,7 +502,13 @@ def _sanitize_openai_history(messages: list[dict]) -> list[dict]:
             for c in calls:
                 if isinstance(c, dict):
                     call_n += 1
-                    fixed.append(_fix_tool_call(c, call_n))
+                    fixed.append(_fix_tool_call(c, call_n, keep_signature=google))
+            if google and fixed and \
+                    not any("extra_content" in c for c in fixed):
+                # the call was born unsigned (local brain -> failover):
+                # Google's own documented dummy passes validation
+                fixed[0]["extra_content"] = {
+                    "google": {"thought_signature": "skip_thought_signature_validator"}}
             m["tool_calls"] = fixed
             pending_ids = [c["id"] for c in fixed]
             content = m.get("content")
@@ -631,7 +657,10 @@ class BrainRouter:
         # (dict tool_calls.function.arguments, dict/list content) with
         # 400 "Value is not a string" — sanitize a fresh copy so the
         # agent's own history (which Ollama keeps accepting) is untouched.
-        msgs = _sanitize_openai_history(msgs)
+        # v22: google providers keep the Gemini thought_signature
+        # (extra_content) on the replayed calls.
+        msgs = _sanitize_openai_history(
+            msgs, google="generativelanguage" in (provider.base or ""))
         if images:
             if not msgs or msgs[-1].get("role") != "user":
                 raise OllamaError("images need a trailing user message")
@@ -664,6 +693,12 @@ class BrainRouter:
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {provider.key}",
+                # v22 (live 2027-01-01): groq's edge WAF answers the default
+                # python-urllib signature with HTTP 403 error code 1010
+                # ("banned based on your browser's signature"). A named
+                # client UA passes; speech.py already ships one for the
+                # same class of block.
+                "User-Agent": "dexiwa/22 (+https://github.com/marshal0004/DEXIWA)",
             },
             method="POST",
         )
