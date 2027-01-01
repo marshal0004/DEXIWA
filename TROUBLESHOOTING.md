@@ -670,3 +670,41 @@ toolkit-accessibility flag — the package just never had a
 `python3 -m dexiwa.main` use). Pinned in
 `tests/test_entrypoint_alias.py` (import has no side effects; the
 alias is the console-script target; a fresh interpreter resolves it).
+
+## 19. v23 — the compound plan, the WAF park, the full preflight (the
+2027-01-01 live log, the third session of the same three shapes)
+
+The log: "open firefox and search for arch linux wallpaper" -> [route]
+decision on open_app ONLY (the search half dropped — the small router
+acts on verb #1 and returns; prompts never stopped it); "click the
+search box" -> groq "stream failed: stream watchdog" (the edge WAF that
+403'd with error 1010 now holds the stream open, so every turn burned
+the 90 s watchdog before the failover, and groq was retried again 60 s
+later); and the user's law, verbatim: "commands that need to be run
+before the main dexiwa running like llama server, accessibility and
+ydotool or any other commands must be run automatically."
+
+1. **The compound rule** (`dexiwa/decision.py`): a request that chains
+   >= 2 imperative segments (" and " / " then ") is a PLAN, and plans
+   are the brain's multi-round tool loop — deterministically escalated
+   BEFORE the router model is even woken (reason
+   `compound_request_brain_loop`; vision stays in needs when the
+   request mentions seeing). freefall's decider/planner split says the
+   same thing: their DECIDER answers bounded questions and their
+   PLANNER emits one command per line; the decider is never allowed to
+   swallow a sequence.
+2. **The hard-down park** (`dexiwa/brain_router.py`): a WAF ban (HTTP
+   403/401, "error code: 1010") or a stalled stream parks the provider
+   for 6 HOURS (`brain_hard_down_s` in config; 0 = the old 60 s), not
+   60 s — per-IP bans do not heal on a minute scale. A 429 keeps the
+   short cooldown.
+3. **The completed preflight** (`dexiwa/preflight.py`): `ollama serve`
+   and `ydotoold --socket-path $XDG_RUNTIME_DIR/.ydotool_socket` now
+   start exactly like llama-server does — spawned detached, log under
+   <data_dir>/logs/, health-polled, idempotent, never sudo, never
+   fatal (preflight_ollama / preflight_ydotoold escape in config).
+   The a11y report now NAMES Firefox when it was running from before
+   the flip (its tree is invisible until it is restarted once).
+4. **The manual equivalent** (still works, now optional):
+   llama-server, ollama serve, ydotoold, the a11y bus — all started by
+   the preflight; see README's Run section.

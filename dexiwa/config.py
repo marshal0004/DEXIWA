@@ -242,6 +242,14 @@ class Config:
     # flags. Escape: --no-preflight, or preflight_enabled=False.
     preflight_enabled: bool = True
     preflight_a11y: bool = True       # the v19 lifecycle; screen readers untouched
+    # v23: the same law for the local brain and the off-portal hand --
+    # ollama serve / ydotoold autostart (idempotent, never fatal).
+    preflight_ollama: bool = True
+    preflight_ydotoold: bool = True
+    ollama_start_timeout_s: float = 30.0
+    # v23: a HARD cloud failure (WAF 403/401, a stalled stream) parks the
+    # provider for this long instead of the 60 s cooldown. 0 = old behavior.
+    brain_hard_down_s: float = 6 * 3600.0
     uitars_llama_bin: str = ""        # "" = autodiscover
     uitars_model_file: str = ""       # "" = autodiscover ~/models/ui-tars/
     uitars_mmproj_file: str = ""      # "" = autodiscover (mmproj*.gguf)

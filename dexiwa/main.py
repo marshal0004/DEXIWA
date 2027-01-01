@@ -64,7 +64,8 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None,
         client = BrainRouter(
             cloud, local=local if use_local else None,
             timeout=float(getattr(cfg, "brain_timeout_s", 90.0)),
-            state_path=state_path)
+            state_path=state_path,
+            hard_down_s=float(getattr(cfg, "brain_hard_down_s", 6 * 3600.0)))
         print(f"[brain] cloud mode: {client.describe()}"
               + ("" if use_local else " (local ollama EXCLUDED)"))
         if not use_local:
@@ -255,7 +256,8 @@ def run_check(cfg) -> int:
         router = BrainRouter(
             cloud, local=None,
             timeout=min(30.0, float(getattr(cfg, "brain_timeout_s", 90.0))),
-            state_path=str(pathlib.Path(cfg.data_dir) / "brain_budget.json"))
+            state_path=str(pathlib.Path(cfg.data_dir) / "brain_budget.json"),
+            hard_down_s=float(getattr(cfg, "brain_hard_down_s", 6 * 3600.0)))
         print(f"[ok] cloud brain: {router.describe()}")
         print(f"     vision line: {router.vision_line()}")
         caps = [f"{p.name}: " + ("rpm/rpd guarded" if p.budget else "uncapped")

@@ -10,6 +10,15 @@ the brain walked into the dead AT-SPI lane for Firefox instead. The
 server nobody started was the whole difference between "nothing works"
 and the pixel-accurate hand that had already passed Levels 1-3.
 
+v23 (2027-01-01, the same law for the REST of the stack): the user
+listed what he runs by hand -- llama-server, the a11y bus, ydotoold,
+"or any other commands" -- and v22 still started only two of them.
+freefall's README states their version of the same law: "When nothing
+answers at the brain URL, the app starts the brain ... and stops it when
+you quit." v23 closes the gap: `ollama serve` (the local brain and
+last-resort lane) and `ydotoold` (the off-portal input hand) now start
+exactly like llama-server does.
+
 What it starts (idempotent, never with sudo, never fatal -- the island
 law: a failed preflight line degrades ONE lane, it never blocks the cat):
 
@@ -22,13 +31,25 @@ law: a failed preflight line degrades ONE lane, it never blocks the cat):
    requires (--image-min/max-tokens mirrored from the config), then
    health-polled until it answers /v1/models.
 
-2. THE ELEMENT HANDS' BUS -- a11y_switch_on() (the v19 mimik #275
+2. THE LOCAL BRAIN -- `ollama serve` when the URL is dead and the
+   binary exists (PATH > ~/.local/bin > ~/bin), spawned detached with
+   its own log, polled until /api/tags answers. Models load on demand;
+   a cold serve takes seconds, not minutes.
+
+3. THE OFF-PORTAL INPUT HAND -- `ydotoold --socket-path
+   $XDG_RUNTIME_DIR/.ydotool_socket` (a path wayland_input.py already
+   checks) when the binary exists, no socket answers and no daemon
+   runs. uinput permissions can still veto it (/dev/uinput access) --
+   an honest note, never a crash: the portal lane is the primary hand.
+
+4. THE ELEMENT HANDS' BUS -- a11y_switch_on() (the v19 mimik #275
    lifecycle: flips ONLY an-off desktop, marker file, atexit restore;
    a screen-reader user's on-state is never touched). Apps started
-   BEFORE the flip publish no tree -- the report says so honestly.
+   BEFORE the flip publish no tree -- the report says so honestly, and
+   when Firefox is one of them the report NAMES it (restart it once and
+   read_elements sees the tree).
 
-3. REPORTS (starts nothing): the ollama brain, the portal consent,
-   ydotoold (only needed off-portal).
+5. REPORTS (starts nothing): the portal consent.
 
 Escape hatches: --no-preflight on the command line, or
 preflight_enabled=False in config.json. `python3 -m dexiwa.preflight`
@@ -232,23 +253,143 @@ def ensure_a11y(cfg, *, flip: bool = True, quiet: bool = False) -> str:
         return f"unavailable ({exc})"
     try:
         if a11y_switch_on():
-            _log("a11y bus ON (we flipped it; restored at exit). Apps "
-                 "started BEFORE now publish no tree -- restart Firefox "
-                 "once and read_elements sees it", quiet)
+            note = ("a11y bus ON (we flipped it; restored at exit). Apps "
+                    "started BEFORE now publish no tree -- restart Firefox "
+                    "once and read_elements sees it")
+            # v23: name the actual offender when Firefox is one of the
+            # pre-flip apps -- the user kept meeting an invisible tree
+            # without knowing WHICH app to restart.
+            try:
+                done = subprocess.run(
+                    ["pgrep", "-x", "firefox"],
+                    capture_output=True, timeout=2, check=False)
+                if done.returncode == 0:
+                    note += (" (Firefox IS running from before the flip -- "
+                             "close and reopen it once, its controls are "
+                             "invisible until then)")
+            except Exception:
+                pass
+            _log(note, quiet)
             return "switched on (restore at exit)"
         return "already on or owned by a screen reader (untouched)"
     except Exception as exc:  # noqa: BLE001 - the report never crashes the cat
         return f"unavailable ({exc})"
 
 
-# ------------------------------------------------------------- the reports
+# ------------------------------------------------------ the local brain
 
 
-def _report_brain(cfg, quiet: bool) -> str:
+def discover_ollama_bin(home: Path | None = None) -> str | None:
+    """PATH > ~/.local/bin/ollama > ~/bin/ollama. None = an honest miss."""
+    on_path = shutil.which("ollama")
+    if on_path:
+        return on_path
+    home = Path(home) if home is not None else Path.home()
+    for cand in (home / ".local" / "bin" / "ollama",
+                 home / "bin" / "ollama"):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def ensure_ollama_brain(cfg, *, spawn: bool = True, quiet: bool = False,
+                         timeout_s: float | None = None,
+                         popen=subprocess.Popen,
+                         home: Path | None = None) -> tuple[bool, str]:
+    """v23: `ollama serve` starts like llama-server does (the user's law,
+    freefall's pattern). Idempotent, never fatal, never sudo."""
+    if not getattr(cfg, "preflight_ollama", True):
+        return False, "left alone (preflight_ollama=false)"
     url = str(getattr(cfg, "ollama_url", "") or "").rstrip("/")
+    if not url:
+        return False, "ollama disabled (ollama_url empty)"
     if _http_ok(f"{url}/api/tags"):
-        return f"ollama answering at {url}"
-    return f"ollama NOT answering at {url} (the brain falls to cloud/local)"
+        return True, f"ollama already answering at {url}"
+    if not spawn:
+        return False, f"ollama NOT answering at {url} (dry run)"
+    binary = discover_ollama_bin(home=home)
+    if not binary:
+        return False, ("ollama not answering and no binary on PATH -- "
+                       "install it or start it: ollama serve")
+    log_dir = Path(cfg.data_dir) / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "ollama.log"
+    _log(f"ollama is down -- starting `ollama serve` (log: {log_path})",
+         quiet)
+    try:
+        with open(log_path, "ab") as log:
+            proc = popen([binary, "serve"], stdout=log,
+                         stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return False, f"could not start ollama: {exc}"
+    budget = float(timeout_s if timeout_s is not None
+                   else getattr(cfg, "ollama_start_timeout_s", 30.0))
+    began = time.monotonic()
+    while time.monotonic() - began < budget:
+        if _http_ok(f"{url}/api/tags", timeout=1.5):
+            took = time.monotonic() - began
+            _log(f"ollama ready in {took:.0f}s (pid {proc.pid})", quiet)
+            return True, f"started (pid {proc.pid}, {took:.0f}s)"
+        if proc.poll() is not None:
+            tail = ""
+            try:
+                tail = log_path.read_text(errors="replace")[-300:].strip()
+            except OSError:
+                pass
+            return False, (f"ollama serve exited immediately "
+                           f"(code {getattr(proc, 'returncode', '?')}); "
+                           f"log tail: {tail}")
+        time.sleep(0.5)
+    return False, (f"ollama did not answer within {budget:.0f}s "
+                   f"-- see {log_path}")
+
+
+# -------------------------------------------- the off-portal input hand
+
+
+def ensure_ydotoold(cfg, *, spawn: bool = True, quiet: bool = False,
+                     popen=subprocess.Popen,
+                     env: dict | None = None) -> tuple[bool, str]:
+    """v23: ydotoold starts like the rest of the stack. The socket path is
+    one wayland_input.py already checks ($XDG_RUNTIME_DIR/.ydotool_socket,
+    /tmp/.ydotool_socket fallback). Idempotent, never fatal, never sudo."""
+    if not getattr(cfg, "preflight_ydotoold", True):
+        return False, "left alone (preflight_ydotoold=false)"
+    running = _report_ydotool(quiet)
+    if "socket present" in running or "ydotoold running" in running:
+        return True, running
+    if shutil.which("ydotool") is None and shutil.which("ydotoold") is None:
+        return False, "ydotool not installed (portal path is primary)"
+    if not spawn:
+        return False, "ydotoold down (dry run)"
+    binary = shutil.which("ydotoold") or shutil.which("ydotool")
+    e = dict(env if env is not None else os.environ)
+    runtime = (e.get("XDG_RUNTIME_DIR") or "").strip()
+    sock = (f"{runtime}/.ydotool_socket" if runtime
+            else "/tmp/.ydotool_socket")
+    log_dir = Path(cfg.data_dir) / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "ydotoold.log"
+    _log(f"starting ydotoold (socket {sock}, log: {log_path})", quiet)
+    try:
+        with open(log_path, "ab") as log:
+            popen([binary, "--socket-path", sock], stdout=log,
+                  stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return False, f"could not start ydotoold: {exc}"
+    # a short settle: the socket file appears when the daemon is ready
+    for _ in range(12):
+        time.sleep(0.5)
+        if os.path.exists(sock):
+            _log(f"ydotoold up (socket {sock}) -- the off-portal hand is "
+                 "armed; the portal lane stays primary", quiet)
+            return True, f"started (socket {sock})"
+    _log("ydotoold did not create its socket (uinput permission? see "
+         "TROUBLESHOOTING); the portal lane stays primary", quiet)
+    return False, "started but no socket (uinput permission?)"
+
+
+# ------------------------------------------------------------- the reports
 
 
 def _report_portal(cfg, quiet: bool) -> str:
@@ -292,14 +433,16 @@ def run_preflight(cfg, *, spawn: bool = True, quiet: bool = False) -> dict:
     ok, note = ensure_uitars_server(cfg, spawn=spawn, quiet=quiet)
     report["uitars"] = (ok, note)
     _log(f"UI-TARS VLA hand: {note}", quiet)
+    ok, note = ensure_ollama_brain(cfg, spawn=spawn, quiet=quiet)
+    report["brain"] = note
+    _log(f"brain: {note}", quiet)
+    ok, note = ensure_ydotoold(cfg, spawn=spawn, quiet=quiet)
+    report["ydotool"] = note
+    _log(f"input fallback: {note}", quiet)
     report["a11y"] = ensure_a11y(cfg, flip=spawn, quiet=quiet)
     _log(f"element-hands bus: {report['a11y']}", quiet)
-    report["brain"] = _report_brain(cfg, quiet)
-    _log(f"brain: {report['brain']}", quiet)
     report["portal"] = _report_portal(cfg, quiet)
     _log(f"eyes+hands: {report['portal']}", quiet)
-    report["ydotool"] = _report_ydotool(quiet)
-    _log(f"input fallback: {report['ydotool']}", quiet)
     return report
 
 

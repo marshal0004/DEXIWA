@@ -49,6 +49,77 @@ _CONTENT_CREATION = [
 _CREATION_RX = [re.compile(p, re.IGNORECASE) for p in _CONTENT_CREATION]
 
 
+# v23: compound requests belong to the brain's multi-round tool loop, never
+# to the single-shot decision lane. THE LIVE BUG (three user sessions in a
+# row, 2026-12-31/2027-01-01): "open firefox then search in searchbar
+# youtube.com" -> route "act" on open_app ONLY -> the turn returned and the
+# rest of the sentence was silently dropped ("it can only open apps"). The
+# _PROMPT already TOLD the small model to escalate multi-step requests --
+# it ignored it (it is a 0.5B class router; prompt hopes are not contracts).
+# Deterministic code rule, same as _creation_veto: split on " and "/" then ";
+# when >= 2 segments each carry an action verb, escalate. freefall's shape
+# (read from their README, 2027-01-01): a DECIDER answers bounded questions
+# ("for me? done? risky?") and a PLANNER emits one command per line that the
+# executor walks -- the decider is never allowed to swallow a sequence.
+_COMPOUND_SPLIT = re.compile(r"\s+(?:and|then|after\s+that)\s+",
+                             re.IGNORECASE)
+_ACTION_VERBS = {
+    "open", "launch", "start", "close", "quit", "kill", "click", "tap",
+    "double-click", "press", "type", "enter", "search", "find", "look",
+    "scroll", "swipe", "drag", "drop", "create", "make", "new", "delete",
+    "remove", "move", "go", "navigate", "play", "pause", "stop", "set",
+    "turn", "increase", "decrease", "take", "screenshot", "read", "list",
+    "copy", "paste", "cut", "download", "upload", "install", "run",
+    "execute", "write", "tell", "show", "get", "send", "select", "check",
+    "uncheck", "enable", "disable", "restart", "shutdown", "lock",
+}
+
+
+def _segments(text: str) -> list[str]:
+    return [s.strip(" ,.!?;:") for s in _COMPOUND_SPLIT.split(text or "")]
+
+
+def _segment_has_verb(segment: str) -> bool:
+    words = [w.strip(",.!?;:'\"").lower() for w in segment.split()]
+    return any(w in _ACTION_VERBS for w in words[:2])
+
+
+def is_compound_request(text: str) -> bool:
+    """True when the request chains >= 2 imperative segments.
+
+    Pure, never raises. The "then" marker alone is enough (a sequence is a
+    plan); otherwise BOTH segments must carry an action verb early, so
+    "battery and volume" or "a cat and a dog" never false-positive.
+    """
+    t = str(text or "").strip()
+    if not t:
+        return False
+    if re.search(r"\bthen\b", t, re.IGNORECASE):
+        return True
+    segs = [s for s in _segments(t) if s]
+    if len(segs) < 2:
+        return False
+    return sum(1 for s in segs if _segment_has_verb(s)) >= 2
+
+
+# v23: the compound escalation must not drop the vision lane -- the 2-slot
+# manager warms lanes from `needs`, and "look at my screen and open firefox"
+# (tests/test_fastpath.py, live 2026-12-25) must keep needs=["llm","vision"].
+_VISION_WORDS = re.compile(
+    r"\b(look|looks|looking|screen|screens|see|sees|seeing|watch|"
+    r"watching|screenshot|display|monitor|image|picture|vision|"
+    r"whats_on|whats on)\b", re.IGNORECASE)
+
+
+def _compound_needs(text: str) -> list[str]:
+    """["llm"] + "vision" when the compound request mentions seeing."""
+    t = str(text or "")
+    needs = ["llm"]
+    if _VISION_WORDS.search(t):
+        needs.append("vision")
+    return needs
+
+
 def _creation_veto(text: str) -> bool:
     return any(rx.search(text) for rx in _CREATION_RX)
 
@@ -211,6 +282,15 @@ class DecisionRouter:
             return {"route": "escalate", "confidence": 0.0,
                     "reason": "content_creation_llm_only",
                     "needs": ["llm"]}
+        if is_compound_request(t):
+            # v23 deterministic: a chained request is a PLAN, and plans are
+            # the brain's multi-round loop. The small router may never act
+            # on step one and drop the rest (three live sessions proved it).
+            # Vision stays in needs when the request mentions seeing (the
+            # lane manager warms the VLM from it).
+            return {"route": "escalate", "confidence": 0.0,
+                    "reason": "compound_request_brain_loop",
+                    "needs": _compound_needs(t)}
         # -- chitchat fast-lane: greetings answered by THIS small model --
         # never wakes the big brain for "hello" (live complaint 2026-12-25)
         if is_chitchat(t):

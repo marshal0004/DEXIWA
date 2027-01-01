@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -555,16 +556,33 @@ def _retry_after_from(exc: urllib.error.HTTPError) -> float | None:
 class BrainRouter:
     """Drop-in replacement for OllamaClient with provider failover."""
 
+    # v23: hard-failure reasons a 60 s cooldown cannot heal — a WAF ban
+    # (groq's edge 403 "error code: 1010" on the user's network, live
+    # 2027-01-01) and an auth rejection are per-key/per-IP states lasting
+    # hours-to-days; a stream stall (watchdog) on the same provider is the
+    # same WAF holding the connection open. Retrying those every 60 s burned
+    # up to a 90 s watchdog on EVERY new turn before the failover even
+    # started (the live "click the search box" turn that never came back).
+    # Such providers sit down for the session instead.
+    _HARD_DOWN_RX = re.compile(
+        r"HTTP 40[13]\b|stream watchdog|error code: 1010", re.IGNORECASE)
+    _HARD_DOWN_S = 6 * 3600.0  # hours, not seconds; 0 = old behavior
+
     def __init__(self, providers: list[CloudProvider],
                  local: OllamaClient | None = None,
                  timeout: float = 90.0,
                  cooldown_s: float = 60.0,
                  local_vision: bool = True,
-                 state_path: str | None = None):
+                 state_path: str | None = None,
+                 hard_down_s: float | None = None):
         self.providers = list(providers)
         self.local = local
         self.timeout = float(timeout)
         self.cooldown_s = float(cooldown_s)
+        #: v23: how long a HARD failure (403/401/stall) stays down. None ->
+        #: the class default (6 h). 0 disables the hard-down rule.
+        self.hard_down_s = float(
+            hard_down_s if hard_down_s is not None else self._HARD_DOWN_S)
         self.local_vision = bool(local_vision)
         #: v13: daily budget counters persist here so a restart never
         #: resets the free-tier day (best-effort; unreadable = start at 0).
@@ -638,6 +656,8 @@ class BrainRouter:
               cooldown_s: float | None = None) -> None:
         provider.failures += 1
         wait = self.cooldown_s if cooldown_s is None else cooldown_s
+        if (self.hard_down_s > 0 and self._HARD_DOWN_RX.search(reason or "")):
+            wait = max(wait, self.hard_down_s)
         provider.down_until = time.monotonic() + wait
         print(f"[brain] {provider.name} failed: {reason[:160]} "
               f"— switching provider (down {wait:.0f}s)")
