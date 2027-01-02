@@ -1,15 +1,41 @@
-"""The UI-TARS tools: the ONE brain-facing door of the VLA island.
+"""The UI-TARS tools: the ONE brain-facing door of the VLA island, v27 the
+hybrid hand.
 
 v12.4 (2026-12-28). DeskDive's isolation law (src/models/motor/grounding/
 mod.rs:413: "Native grounding tags describe one point. No action enters
-the Brain tool protocol") applied to dexiwa: the brain (qwen3.5:2b)
-sees exactly ONE tool -- uitars_click(target, button, count,
-near_cursor) -- and it only ever gets back
+the Brain tool protocol") applied to dexiwa: the brain (qwen3.5:2b) sees
+exactly ONE tool -- uitars_click(target, button, count, near_cursor) --
+and it only ever gets back
 
-    {"ok": True, "clicked": [x, y], "target": ..., "via": "uitars"}
+    {"ok": True, "clicked": [x, y], "target": ..., "via": "element"|"uitars"}
 
 or a clean one-line error. No VLA internals (endpoints, prompts, parse
 notes, image sizes) ever enter the tool protocol or the chat history.
+
+v27 -- THE FINDER CASCADE (the 2027-01-03 root cause: "i told to click on
+some video with name it play random one; play 4th one on a column it play
+2nd"). localdive's cascade doctrine (agent/finder.py:265-296): "A control
+is looked for by its exact name, then by the eyes" -- the a11y tree IS
+the exact name; the VLA IS the eyes. The live log shows the brain sending
+uitars_click('the 4th video in the right side column') and the VLA
+clicking SOME video: a 2B VLA cannot count rows or read 9-px titles
+(NOCA/browser-use/DeskDive all give the model a NUMBERED element list
+instead; localdive resolves the ordinal geometrically). So the click
+cascade INSIDE this one tool is now:
+
+    1. ELEMENT lane: parse the target (targets.py: "4th", "right
+       column", "name as X"), resolve it against the ACTIVE window's
+       AT-SPI list (element_finder.py: token/fuzzy name match, region/row
+       geometry, row-major ordinal -- localdive finder.py:423-441), then
+       click through the EXISTING AtspiHands.click (DoAction first,
+       coordinates after). Deterministic, no model, no pixels.
+    2. VLA lane (the eyes): the v26 UI-TARS-2B grounding, unchanged --
+       full prompt, evidence, coordinate cascade, glide.
+
+The brain's tool schema does not change (the island law holds); only the
+result gains "via": "element" when lane 1 hit. A tree-less active window
+(< 6 labeled elements -- Firefox started before the a11y flip) skips the
+lane for 30 s at a time and answers through the VLA as before.
 
 Registration is gated by the llama-server health probe
 (platform.uitars.uitars_available): a down/unstarted server means the
@@ -30,7 +56,8 @@ CLICK_SCHEMA = {
             "minLength": 2,
             "maxLength": 120,
             "description": "What to click, in words ('the YouTube search "
-            "box', 'the refresh button').",
+            "box', 'the 4th video in the right column', 'the video named "
+            "Maan Panu', 'the refresh button').",
         },
         "button": {"type": "string", "enum": ["left", "right"]},
         "count": {"type": "integer", "minimum": 1, "maximum": 3},
@@ -47,8 +74,79 @@ CLICK_SCHEMA = {
 }
 
 
-def _make_uitars_click(hand: UITarsHand):
+def _make_uitars_click(hand: UITarsHand, cfg=None):
     from ..platform import selfmask
+
+    # v27 knobs: the element lane is on unless config says otherwise.
+    element_lane_on = bool(getattr(cfg, "element_lane", True))
+    # a tree-less ACTIVE window parks the lane for 30 s (the walk is not
+    # free; a tree-less window cannot answer, and the next ask is likely
+    # the same window until focus changes).
+    park_until: list[float] = [0.0]
+
+    def _element_lane_click(target: str, count: int) -> dict | None:
+        """Lane 1: deterministic AT-SPI resolution; None = not ours.
+
+        Never raises; every failure falls back to the VLA lane.
+        """
+        import time as _time
+
+        if not element_lane_on:
+            return None
+        if _time.monotonic() < park_until[0]:
+            return None
+        try:
+            from ..platform import atspi as atspi_mod
+            from ..platform import element_finder
+
+            if not atspi_mod.binding_available():
+                return None  # no pyatspi/gi in THIS python (the v13 law)
+            h = atspi_mod.hands()
+            if h is None:
+                return None  # bus dead right now
+            view = h.look()
+            elements = list(getattr(view, "elements", []) or [])
+            if len(elements) < 6:
+                # tree-less: apps started BEFORE the a11y flip publish
+                # nothing (the preflight message: restart them once).
+                park_until[0] = _time.monotonic() + 30.0
+                return None
+            el, how = element_finder.resolve(target, elements)
+            if el is None:
+                return None
+            # nth among SAME-LABEL same-role elements so the existing
+            # AtspiHands.click finds exactly THIS element
+            try:
+                label = str(getattr(el, "label", None)
+                            or getattr(el, "name", "") or "")
+                same = [e for e in elements
+                        if str(getattr(e, "label", None)
+                               or getattr(e, "name", "") or "") == label
+                        and str(getattr(e, "role", "")) ==
+                        str(getattr(el, "role", ""))]
+                nth = same.index(el) + 1 if el in same else 1
+            except Exception:
+                nth = 1
+            res = h.click(label, role=str(getattr(el, "role", "") or ""),
+                          nth=nth)
+            if isinstance(res, dict) and res.get("ok"):
+                try:
+                    cx, cy = el.center
+                    res["clicked"] = [int(cx), int(cy)]
+                except Exception:
+                    pass
+                res["target"] = target
+                res["how"] = how
+                # the island contract: the tool's lane word is "element";
+                # the underlying click lane (a11y-action / xtest) rides
+                # alongside so the ledger and the user can see both
+                inner = str(res.pop("via", "") or "")
+                res["via"] = "element"
+                if inner and inner != "element":
+                    res["element_lane"] = inner
+            return res
+        except Exception:
+            return None  # any lane failure -> the VLA answers
 
     def uitars_click(ctx: ToolContext, args: dict) -> dict:
         target = str(args.get("target", "") or "").strip()
@@ -66,22 +164,15 @@ def _make_uitars_click(hand: UITarsHand):
         roi = hand.cursor() if near_cursor else None
         # v25 SELF-MASK (the 2027-01-02 root cause): the cat + island are
         # hidden for the whole ask-look-click, so (a) the VLA cannot ground
-        # onto DEXIWA's own face (both live "searchbar" answers landed in
-        # the avatar's band) and (b) the churn reading below finally
-        # describes the REAL desktop. jiwa hides its own always-on-top bar
-        # for the same class of interference (app/main.js share()).
-        # v25 FRESH (freefall "Screen stream, change-gated, timestamped" +
-        # jiwa "Recheck after each change of window, page or focus"): the
-        # frame is captured only after the screen has been STILL — never
-        # mid-animation. Hidden while the cat animates itself every 40 ms,
-        # this converges in ~0.8 s instead of burning the 8 s cua bound.
+        # onto DEXIWA's own face and (b) the churn reading describes the
+        # REAL desktop. jiwa hides its own always-on-top bar for the same
+        # class of interference (app/main.js share()).
+        # v25 FRESH (freefall "Screen stream, change-gated" + jiwa
+        # "Recheck after each change of window, page or focus"): the frame
+        # is captured only after the screen has been STILL.
         with selfmask.hidden():
             # v26 RECHECK (jiwa "Recheck after each change of window, page
-            # or focus" -- the deterministic half): one probe frame before
-            # the ask, one after the settle; a no-change verdict is the
-            # honest "zero result" signal the live 2027-01-02 log hid
-            # behind ok:True. Capture INSIDE the mask so the cat reappearing
-            # can never fake a "changed" verdict.
+            # or focus"): one probe frame before, one after the settle.
             from ..platform import recheck as _recheck
 
             before = None
@@ -91,6 +182,28 @@ def _make_uitars_click(hand: UITarsHand):
                 fresh = _fresh_for_grounding()
             except Exception:
                 fresh = {}
+
+            # -- v27 lane 1: the deterministic element resolution --
+            el_res = _element_lane_click(target, count)
+            if el_res is not None and el_res.get("ok"):
+                out = el_res
+                out.update(fresh)
+                try:
+                    from ..platform.settle import settle_after_action
+
+                    out.update(settle_after_action())
+                except Exception:
+                    out.update({"settle": "off"})
+                if not _recheck.enabled():
+                    out.update({"recheck": "off"})
+                elif before is not None:
+                    out.update(_recheck.recheck_fields(
+                        before, _recheck.probe_frame()))
+                else:
+                    out.update({"recheck": "unknown"})
+                return out  # the island contract: clean fields only
+
+            # -- v27 lane 2: the eyes (the v26 VLA path, unchanged) --
             try:
                 point = hand.locate(target, roi_center=roi)
             except UITarsError as exc:
@@ -108,11 +221,9 @@ def _make_uitars_click(hand: UITarsHand):
             out.update(fresh)
             # v14: the post-action settle loop (cua user_activity port) — the
             # clicked thing (menu, page, dialog) animates in after the click.
-            # Still inside the self-mask: the churn it reads is the app's own
-            # response, not our own animation. Never raises; the island
-            # contract keeps its one-line surface.
             try:
                 from ..platform.settle import settle_after_action
+
                 out.update(settle_after_action())
             except Exception:
                 out.update({"settle": "off"})
@@ -179,12 +290,13 @@ def register_uitars_tools(registry, cfg) -> None:
     _uitars.SHARED_HAND = hand
     registry.register(
         "uitars_click",
-        "Click a visible button/link/element by DESCRIPTION using the "
-        "UI-TARS vision-action hand — it looks at the live screen and "
-        "clicks the exact pixel (smooth human-like glide). The most "
-        "precise click for elements you can SEE on a screenshot. For "
-        "controls you know BY NAME prefer click_element; for coordinate "
-        "guessing use nothing (this tool sees for you).",
+        "Click a visible button/link/element by DESCRIPTION — two lanes "
+        "in one tool: (1) the accessibility tree resolves NAMED or "
+        "POSITIONAL targets exactly ('the video named Maan Panu', 'the 4th "
+        "video in the right column', 'the searchbar') with no guessing; "
+        "(2) the UI-TARS vision hand grounds anything you can SEE. Prefer "
+        "this tool for ALL clicks. For controls you know BY NAME from "
+        "read_elements, click_element also works.",
         CLICK_SCHEMA,
-        _make_uitars_click(hand),
+        _make_uitars_click(hand, cfg),
     )

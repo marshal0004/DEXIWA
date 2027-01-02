@@ -494,11 +494,30 @@ def _sanitize_openai_history(messages: list[dict],
     out: list[dict] = []
     pending_ids: list[str] = []          # ids the assistant just offered
     call_n = 0
+
+    def _flush_unanswered() -> None:
+        """v27 (live 2027-01-02 log: google HTTP 400 'Please ensure that
+        function call turn comes immediately after a user turn or after
+        a function response' -- then the provider sat down 60 s and every
+        later turn burned the failover). An assistant turn made calls the
+        caller never answered (a call dropped by the echo veto / the
+        failed-call list / a history slice): Gemini's compat layer then
+        sees the NEXT assistant tool-call turn standing after a
+        non-response and rejects the whole request. Synthesize the
+        missing responses BEFORE the next turn -- honest placeholders,
+        never fabricated results."""
+        while pending_ids:
+            cid = pending_ids.pop(0)
+            out.append({"role": "tool", "tool_call_id": cid,
+                        "content": ("[no result recorded for this call "
+                                     "(dropped by the caller)]")})
+
     for m in messages:
         m = dict(m)
         role = str(m.get("role") or "")
         calls = m.get("tool_calls")
         if isinstance(calls, list) and calls:
+            _flush_unanswered()  # a new call turn: the old one must close
             fixed = []
             for c in calls:
                 if isinstance(c, dict):
@@ -531,6 +550,8 @@ def _sanitize_openai_history(messages: list[dict],
                 # the text is dropped on the google wire only -- the
                 # caller-owned history keeps it for the local replay.
                 m.pop("content", None)
+        elif role == "user":
+            _flush_unanswered()  # a user turn also closes the round
         elif "tool_calls" in m:
             m.pop("tool_calls", None)     # [] or non-list: not a call
             pending_ids = []
@@ -540,6 +561,12 @@ def _sanitize_openai_history(messages: list[dict],
                 cid = pending_ids.pop(0) if pending_ids else \
                     f"call_{call_n}"
                 m["tool_call_id"] = cid
+            else:
+                cid = str(m["tool_call_id"])
+            # v27: an ANSWERED id is consumed -- _flush_unanswered must
+            # never re-answer it (a double response is its own 400).
+            if cid in pending_ids:
+                pending_ids.remove(cid)
             content = m.get("content")
             if not isinstance(content, str):
                 m["content"] = json.dumps(content, ensure_ascii=False) \
@@ -603,7 +630,8 @@ class BrainRouter:
                  cooldown_s: float = 60.0,
                  local_vision: bool = False,
                  state_path: str | None = None,
-                 hard_down_s: float | None = None):
+                 hard_down_s: float | None = None,
+                 local_tool_rounds: bool = False):
         self.providers = list(providers)
         self.local = local
         self.timeout = float(timeout)
@@ -617,6 +645,17 @@ class BrainRouter:
         #: the UI-TARS VLA, image analysis rides the cloud vision line.
         #: True restores the old local-eyes last-resort fallback.
         self.local_vision = bool(local_vision)
+        #: v27 -- THE LATENCY LAW (the 2027-01-02 live log: [route] llm
+        #: 28-40 s EVERY turn -- groq's free-tier window was full, google
+        #: 400'd the tool round, and the chain answered through
+        #: cloudflare). A round that already carries TOOL RESULTS is
+        #: continuation planning, not user-facing speech: the local
+        #: qwen3.5 planner answers it in ~1-3 s and the cloud chain stays
+        #: for the FINAL user-facing answer (browser-use's doctrine:
+        #: "Every call is a full model turn: do not spend one on a lone
+        #: peek"; NOCA plans once, executes many). Local failure falls
+        #: through to the cloud chain exactly as before.
+        self.local_tool_rounds = bool(local_tool_rounds)
         #: v13: daily budget counters persist here so a restart never
         #: resets the free-tier day (best-effort; unreadable = start at 0).
         self.state_path = str(state_path) if state_path else None
@@ -759,6 +798,14 @@ class BrainRouter:
 
     # ------------------------------------------------------------- chat --
 
+    def _prefer_local(self, messages: list[dict]) -> bool:
+        """v27: this round already carries tool results -- plan locally."""
+        try:
+            return (self.local is not None and self.local_tool_rounds
+                    and any(m.get("role") == "tool" for m in messages))
+        except Exception:
+            return False
+
     def chat(self, model: str, messages: list[dict],
              tools: list[dict] | None = None,
              think=None, keep_alive: str = "30m",
@@ -768,6 +815,17 @@ class BrainRouter:
         # OVER-counts (better to skip a provider than to cross a limit)
         est = (len(json.dumps(messages))
                + len(json.dumps(tools or []))) // 3
+        # v27: the tool-result round plans LOCALLY first (the latency
+        # law -- see __init__); a local failure falls through to the
+        # cloud chain unchanged.
+        if self._prefer_local(messages):
+            try:
+                return self.local.chat(
+                    model, messages, tools=tools, think=think,
+                    keep_alive=keep_alive, images=images, options=options,
+                )
+            except OllamaError:
+                pass
         for entry in self._chain(bool(images), est):
             if entry is None:  # local last resort
                 return self.local.chat(
@@ -822,6 +880,17 @@ class BrainRouter:
                     on_text=None, options: dict | None = None) -> dict:
         est = (len(json.dumps(messages))
                + len(json.dumps(tools or []))) // 3
+        # v27: the tool-result round plans LOCALLY first (the latency
+        # law -- see __init__); failure falls through to the chain.
+        if self._prefer_local(messages):
+            try:
+                return self.local.stream_chat(
+                    model, messages, tools=tools, think=think,
+                    keep_alive=keep_alive, on_text=on_text,
+                    options=options,
+                )
+            except OllamaError:
+                pass
         for entry in self._chain(False, est):
             if entry is None:  # local last resort
                 return self.local.stream_chat(

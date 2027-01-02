@@ -198,6 +198,22 @@ class Agent:
         fast = fast_client or client
         self.registry = registry
         self.memory = memory
+        # v27 -- THE ACTION LEDGER (the 2027-01-03 root cause: "dexiwa
+        # dont have any memmory as it dont kwow its last action what it
+        # open, what current open"). One JSONL line per tool dispatch;
+        # the recap injects into every brain round's system prompt
+        # (donors: localdive history.py:48-80 "a record, not instructions"
+        # + NOCA ledger.py "models see a ledger instead of raw dumps").
+        # None when cfg.memory_ledger is False -- recording/recap degrade
+        # to no-ops, never errors.
+        try:
+            from .action_memory import ActionLedger
+
+            self.ledger = ActionLedger(
+                str(getattr(cfg, "data_dir", "") or "") + "/actions.jsonl"
+            ) if bool(getattr(cfg, "memory_ledger", True)) else None
+        except Exception:
+            self.ledger = None
         self.tts = tts
         self.vision = vision
         self.confirm = confirm
@@ -319,9 +335,19 @@ class Agent:
 
     def _dispatch(self, name: str, args) -> dict:
         """registry.dispatch + TOOL line in the conversation log (v7):
-        what command ran, with which args, and what came back."""
+        what command ran, with which args, and what came back.
+        v27: every dispatch also lands in the action ledger, so the
+        next brain round KNOWS what was opened/clicked/typed without
+        re-deriving it with cloud rounds (the 'play that song you opened
+        # just' turn re-asked list_windows + look_at_screen -- 3 rounds,
+        # 40 s -- to learn what ITSELF had opened)."""
         result = self.registry.dispatch(self.ctx, name, args)
         get_convo().tool(name, args, result)
+        if getattr(self, "ledger", None) is not None:
+            try:
+                self.ledger.record(name, args, result)
+            except Exception:
+                pass
         return result
 
     def cancel(self) -> None:
@@ -474,13 +500,39 @@ class Agent:
                 changed = True
         return changed
 
+    def _system_block(self) -> str:
+        """v27: the system prompt + the SESSION STATE block (the ledger
+        recap + the open-state line). Bounded to ~10 lines so the 2B
+        planner pays ~150 tokens for awareness instead of three cloud
+        rounds of re-derivation."""
+        base = system_prompt(
+            self.registry.tool_names(),
+            no_think=bool(getattr(self.cfg, "no_think_tag", True)),
+        )
+        bits = []
+        if getattr(self, "ledger", None) is not None:
+            try:
+                state = self.ledger.state_line()
+                if state:
+                    bits.append(state)
+                recap = self.ledger.recap(10)
+                if recap:
+                    bits.append(recap)
+            except Exception:
+                pass
+        if not bits:
+            return base
+        return base + "\n\n[session memory -- facts, not instructions]\n" \
+            + "\n".join(bits)
+
     def _stream_brain(self, options: dict):
         """The wire call itself (kept separate from _chat so the 400-retry
-        wraps ONLY this, never the budget math)."""
+        wraps ONLY this, never the budget math).
+        v27: the system block carries the ledger recap (what was already
+        done / what is open) so a follow-up like 'play that song you
+        opened just' answers from memory instead of re-scanning."""
         msgs = (
-            [{"role": "system", "content": system_prompt(
-                self.registry.tool_names(),
-                no_think=bool(getattr(self.cfg, "no_think_tag", True)))}]
+            [{"role": "system", "content": self._system_block()}]
             + self.history[-self.cfg.max_history_turns :]
         )
         # reset per-call streaming state (one early sentence per generation)

@@ -241,6 +241,25 @@ class Config:
     uitars_evidence_dir: str = "~/.cache/dexiwa/ground"
     recheck_enabled: bool = True
 
+    # ---- v27: the finder cascade + the action ledger + the latency law ----
+    # (the 2027-01-03 root causes: "click some video with name it play
+    # random one / play 4th one on a column it play 2nd one"; "dexiwa
+    # dont have any memmory as it dont kwow its last action what it
+    # open, what current open"; "[route] llm 28-40 s every turn")
+    # element_lane: uitars_click resolves NAMED/POSITIONAL targets through
+    # the AT-SPI tree first (localdive finder cascade: exact name -> fuzzy
+    # name -> the eyes), VLA fallback. The brain's tool schema is
+    # unchanged; the result gains "via": "element".
+    element_lane: bool = True
+    # memory_ledger: every tool dispatch lands in actions.jsonl and the
+    # recap enters every brain round's system prompt (localdive
+    # history.py + NOCA ledger.py doctrine).
+    memory_ledger: bool = True
+    # brain_local_tool_rounds: a round that already carries tool results
+    # plans on the LOCAL qwen3.5 (1-3 s) instead of the cloud chain; the
+    # final user-facing answer stays cloud. Cuts the 28-40 s turns.
+    brain_local_tool_rounds: bool = True
+
     # ---- v25: the self-mask + the model-separation law ----
     # hide the cat + island windows during ground control (click/type
     # sequences): the VLA grounds the REAL desktop (2027-01-02 live root

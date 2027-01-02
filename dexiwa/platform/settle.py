@@ -55,17 +55,23 @@ ENV = "DEXIWA_SETTLE"
 # ---------------------------------------------------------------------------
 
 #: Hands steps chain in ~1 s each; churn needs only ~0.8 s of stillness
-#: to call the screen fresh, and never blocks the chain past 2.5 s.
+#: to call the screen fresh, and never blocks the chain past 1.6 s
+#: (v27, the 2027-01-02 live log: every step reported settle=busy for the
+#: FULL 2.5 s bound -- YouTube autoplays, so 'busy' carries no signal
+#: there; the recheck probe already proves the effect, and the bound
+#: only added ~7.5 s of pure latency to a 3-step turn).
 HANDS_IDLE_S = 0.8
-HANDS_BOUND_S = 2.5
+HANDS_BOUND_S = 1.6
 HANDS_POLICY = Policy(idle_threshold=HANDS_IDLE_S, settle=SETTLE,
                        bound=HANDS_BOUND_S, poll=POLL)
 
 #: The pre-grounding fresh wait: a frame is fresh when the screen has
-#: been still 0.8 s; a screen still churning at the 2 s bound is used
-#: anyway and REPORTED as churning (honest, never a failure).
+#: been still 0.8 s; a screen still churning at the 1.2 s bound is used
+#: anyway and REPORTED as churning (honest, never a failure). v27: 2.0 ->
+#: 1.2 -- the live fresh waits burned 2.0 s on every VLA ask for the
+#: same autoplay reason.
 GROUND_IDLE_S = 0.8
-GROUND_BOUND_S = 2.0
+GROUND_BOUND_S = 1.2
 GROUND_POLICY = Policy(idle_threshold=GROUND_IDLE_S, settle=SETTLE,
                        bound=GROUND_BOUND_S, poll=POLL)
 

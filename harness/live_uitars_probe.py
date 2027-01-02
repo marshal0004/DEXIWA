@@ -64,12 +64,20 @@ TARGETS = (("the red circle", (400, 650)), ("the blue square", (1000, 220)))
 #: searchbar" is ambiguous to a weak 2B and the official prompt must
 #: still land the named bar). Ground truth in canvas pixels.
 BROWSER_TARGETS = (
-    ("the address bar at the top of the browser", (580, 75)),
-    ("the search box in the middle of the page", (670, 360)),
+    ("the address bar at the top of the browser", (580, 75),
+     (300, 50, 940, 84)),
+    ("the search box in the middle of the page", (670, 360),
+     (460, 330, 880, 394)),
 )
-#: the address bar MUST land in the toolbar band (its whole height);
-#: a "searchbar" click anywhere below this y is the live failure mode.
-BROWSER_BAR_BAND_Y = 150
+#: v27 -- HIT = INSIDE THE ELEMENT RECTANGLE. A click anywhere inside the
+#: bar IS a correct click; the v26 center-only 60px tolerance was a FALSE
+#: RED: the live 2027-01-02 verify.sh 6d line read "address bar: err=161px
+#: y=69" while (312,91)-grid->(419,69) sits INSIDE the drawn address bar
+#: (300..940 x 50..84) -- the model had clicked the bar; the probe
+#: demanded 60px from the CENTER of a 640px-wide element and called the
+#: whole island broken. Center distance stays in the verdict line as
+#: info; containment decides.
+BROWSER_RECT_MARGIN = 10
 
 
 def _browser_frame(nonce: int = 0) -> Image.Image:
@@ -229,7 +237,7 @@ def selftest(cfg) -> int:
     # v26: the browser mockup, same production hand, one more frame source
     hand_b, seen_b = _make_hand(cfg, frame_source=browser_frame)
     browser_rows = []
-    for name, truth in BROWSER_TARGETS:
+    for name, truth, rect in BROWSER_TARGETS:
         with contextlib.redirect_stdout(sys.stderr):
             point = hand_b.locate(name)
         raw, _pn = _last_reply(seen_b)
@@ -240,7 +248,7 @@ def selftest(cfg) -> int:
                   "~/.cache/dexiwa/ground")
             return 1
         err = math.hypot(point.x - truth[0], point.y - truth[1])
-        browser_rows.append((name, truth, point, err, raw))
+        browser_rows.append((name, truth, rect, point, err, raw))
 
     clipped = prompt_n is not None and prompt_n < expected - 32
     if clipped:
@@ -251,21 +259,28 @@ def selftest(cfg) -> int:
         return 1
     pn = f" prompt_n={prompt_n}" if prompt_n is not None else ""
     bar_row = browser_rows[0]  # the address bar -- the live failure target
-    bar_ok = (bar_row[3] <= TOLERANCE_PX
-              and bar_row[2].y <= BROWSER_BAR_BAND_Y)
     box_row = browser_rows[1]  # the middle search box
-    if all(r[3] <= TOLERANCE_PX for r in rows) and bar_ok \
-            and box_row[3] <= TOLERANCE_PX:
+
+    def _inside(row) -> bool:
+        name, _truth, rect, point, _err, _raw = row
+        x0, y0, x1, y1 = rect
+        m = BROWSER_RECT_MARGIN
+        return (x0 + m) <= point.x <= (x1 - m) and (y0 + m) <= point.y <= (y1 - m)
+
+    bar_ok = _inside(bar_row)
+    box_ok = _inside(box_row)
+    if all(r[3] <= TOLERANCE_PX for r in rows) and bar_ok and box_ok:
         convention = ("grid" if sum(r[1] for r in rows) <= sum(r[2] for r in rows)
                       else "pixels")
         detail = " ".join(f"{r[0].split()[-1]}={min(r[1], r[2]):.0f}px" for r in rows)
-        browser_detail = (f"addressbar={bar_row[3]:.0f}px "
-                          f"y={bar_row[2].y} searchbox={box_row[3]:.0f}px")
+        browser_detail = (f"addressbar={bar_row[4]:.0f}px "
+                          f"y={bar_row[3].y} searchbox={box_row[4]:.0f}px "
+                          "(both INSIDE the element rect)")
         print(f"ok convention={convention} {detail} browser[{browser_detail}] "
               f"image_tokens={expected}{pn}")
         return 0
     if all(min(r[1], r[2]) <= TOLERANCE_PX for r in rows) and bar_ok \
-            and box_row[3] <= TOLERANCE_PX:
+            and box_ok:
         # the model speaks the OTHER spelling: one branch of parse_uitars's
         # cascade is right, the priority just needs flipping
         detail = " ".join(f"{r[0].split()[-1]}: grid={r[1]:.0f}px "
@@ -273,10 +288,11 @@ def selftest(cfg) -> int:
         print(f"wrong_convention {detail} -- the model's spelling is clear but "
               f"parse_uitars picked the other reading; paste this line")
         return 1
-    browser_detail = (f"browser[{bar_row[0]}: err={bar_row[3]:.0f}px "
-                      f"y={bar_row[2].y} (want <= {BROWSER_BAR_BAND_Y}) "
-                      f"raw={bar_row[4].strip()[:40]!r}; "
-                      f"{box_row[0]}: err={box_row[3]:.0f}px]")
+    browser_detail = (f"browser[{bar_row[0]}: err={bar_row[4]:.0f}px "
+                      f"point=({bar_row[3].x},{bar_row[3].y}) "
+                      f"rect={bar_row[2]} inside={bar_ok} "
+                      f"raw={bar_row[5].strip()[:40]!r}; "
+                      f"{box_row[0]}: err={box_row[4]:.0f}px inside={box_ok}]")
     detail = " ".join(f"{r[0].split()[-1]}: grid={r[1]:.0f}px pixel={r[2]:.0f}px "
                       f"raw={r[4].strip()[:36]!r}" for r in rows)
     print(f"off_target {detail} {browser_detail} -- the model saw the canvas "

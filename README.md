@@ -293,7 +293,51 @@ the qwen planner NEVER receives a pixel. verify.sh section 6 retired the
 old qwen-vision check and now proves the eyes through the island (6d
 simultaneously gained the browser-mockup scene: an address bar at the top
 and a big search box in the middle — the exact live trap — both must be
-landed within 60 px).
+landed; v27 grades them as RECTANGLE CONTAINMENT, not 60-px-from-center:
+the 2027-01-02 "err=161px" verdict was a point INSIDE the bar).
+
+**v27 — the finder cascade, the action ledger, the latency law.** The
+2027-01-03 live report: "click some video with name it play random one /
+play 4th one on a column it play 2nd one / dexiwa dont have any memmory
+as it dont kwow its last action what it open". Root causes researched
+across the reference repos (localdive, NOCA, browser-use, DeskDive, cua,
+OpenManus, OSWorld, bytedance/UI-TARS — all cloned under analysis) and
+fixed with their exact code:
+
+- **THE FINDER CASCADE** (`dexiwa/platform/targets.py` +
+  `element_finder.py`, donor: localdive `agent/targets.py:188-215`
+  `_ORDINALS` + `agent/finder.py:423-441` row-major geometric indexing,
+  Apache-2.0): `uitars_click` first parses the target's own words —
+  "4th", "right column", "1st row", "name as Maan Panu" — and resolves it
+  deterministically against the ACTIVE window's AT-SPI element list
+  (token/fuzzy name match, region filter, row clustering, row-major
+  ordinal). Click then rides the existing a11y lane (DoAction first,
+  coordinates after). Only when the tree cannot answer does the VLA see
+  the screen. The brain's tool schema is unchanged — the result gains
+  `"via": "element"` + a `how` line naming the exact element. Firefox
+  must publish its tree: start it AFTER the cat (or restart it once) —
+  the preflight prints exactly that. `"element_lane": false` in config
+  restores the pure-VLA click.
+- **THE ACTION LEDGER** (`dexiwa/action_memory.py`, donors: localdive
+  `history.py:48-80` "a record, not instructions" + NOCA `ledger.py`):
+  every tool dispatch lands one line in `~/.local/share/dexiwa/actions
+  .jsonl`, and every brain round's system prompt carries a bounded recap
+  ("14:32 opened firefox", "14:35 web_search 'kalyani song' →
+  youtube.com/results?...", "current state: apps you opened: firefox").
+  "play that song you opened just" now answers from memory instead of
+  three cloud rounds of re-derivation. `"memory_ledger": false` turns it
+  off.
+- **THE LATENCY LAW** (the 28-40 s llm turns): a round that already
+  carries tool results plans on the LOCAL qwen3.5 (1-3 s); the cloud
+  chain answers the final user-facing text (browser-use's "every call is
+  a full model turn" + NOCA's plan-once). Plus the google 400 repair —
+  tool calls the caller never answered get synthesized responses so the
+  next replay is never rejected (the live "Please ensure that function
+  call turn comes immediately after a user turn" poisoning, 60 s
+  cooldowns), and the hands settle bound 2.5 s → 1.6 s (autoplay makes
+  'busy' carry no information there; the recheck probe already proves
+  the effect). `"brain_local_tool_rounds": false` restores the old
+  routing.
 
 ### Hotkeys & always-active
 

@@ -870,3 +870,54 @@ the mmproj your llama-server loads is the UI-TARS-2B one from
 `~/models/ui-tars/` (a Qwen2.5-VL mmproj against the 2B model is a real
 mismatch that breaks real-screen grounding while still passing simple
 shape tests).
+
+## v27 — the finder cascade, the action ledger, the latency law (the 2027-01-03 "wrong video / no memory / slow" report)
+
+The v26 pipeline proved correct (the 6d grid errors were 13 px and 5 px),
+yet the live session still clicked the WRONG video ("i told to click on
+some video with name it play random one", "when i told to play 4th one
+on a column it play 2nd one"), forgot its own actions ("dexiwa dont have
+any memmory as it dont kwow its last action what it open"), and burned
+20-40 s per llm turn. Three different root causes — researched across
+the cloned reference repos (localdive, NOCA, browser-use, DeskDive, cua,
+OpenManus, OSWorld, bytedance/UI-TARS) and fixed with their code:
+
+- **A 2B VLA cannot count or read 9-px text — by design.** NOCA,
+  browser-use, DeskDive and cua ALL hand the model a numbered element
+  list instead of trusting vision ordinals; localdive is the only repo
+  with the natural-language resolution (`_ORDINALS` + row-major
+  `(round(y/12), x)` indexing). **Fix:** `uitars_click` gained lane 1 —
+  `dexiwa/platform/targets.py` parses "4th / right column / 1st row /
+  named X", `element_finder.py` resolves it against the ACTIVE window's
+  AT-SPI list (token-subset + fuzzy + region + row + ordinal), and the
+  click rides the existing a11y lane. The VLA is lane 2, exactly as in
+  v26. `"via": "element"` in the tool result says lane 1 answered; the
+  `how` field names the exact element clicked. If Firefox was started
+  BEFORE the cat, its tree is empty — restart Firefox once (the preflight
+  prints this), otherwise the lane parks 30 s and the VLA answers (same
+  behavior as v26, honest fallback).
+- **No action memory.** Every tool dispatch now lands in
+  `~/.local/share/dexiwa/actions.jsonl` and a bounded recap + "current
+  state" line enters every brain round's system prompt (localdive
+  history.py + NOCA ledger.py doctrine). Check the file after a session;
+  it is the cat's own diary of what it opened/clicked/typed.
+- **The 20-40 s turns had three stacked causes.** (1) Groq free-tier RPM
+  exhausted -> every planning round paid the google/cloudflare failover;
+  now tool-result rounds plan on the LOCAL qwen3.5 and only the final
+  user-facing answer rides the chain (`"brain_local_tool_rounds":
+  false` restores it). (2) Google 400 "Please ensure that function call
+  turn comes immediately after a user turn or after a function
+  response" -> provider down 60 s; the router now synthesizes responses
+  for calls the caller never answered, so a replay is never rejected.
+  (3) settle/fresh bounds burned ~7 s per hands turn on autoplaying
+  pages; bounds are 1.6 s / 1.2 s now (the recheck probe still proves
+  the effect).
+
+**If a click still lands on the wrong element:** look at the tool
+result — `"via": "element"` + `how` means the tree resolved it (if the
+HOW names the wrong element, run `read_elements` on that window and
+check the tree's names); `"via": "uitars"` means the tree could not
+answer (empty tree or no match) and the VLA guessed — see the evidence
+pair under `~/.cache/dexiwa/ground/`. The 6d probe now grades the
+browser scene by RECTANGLE containment: a click inside the element is a
+pass even when far from its center; `err=` stays in the line as info.

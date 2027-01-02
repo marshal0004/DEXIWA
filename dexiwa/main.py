@@ -70,7 +70,12 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None,
             # analysis = the cloud vision line. cfg.local_vision restores
             # the old local-eyes fallback for fully-offline setups.
             local_vision=bool(getattr(cfg, "local_vision", False)),
-            hard_down_s=float(getattr(cfg, "brain_hard_down_s", 6 * 3600.0)))
+            hard_down_s=float(getattr(cfg, "brain_hard_down_s", 6 * 3600.0)),
+            # v27: the tool-result rounds plan on the local qwen3.5
+            # first (the latency law -- [route] llm 28-40 s every live
+            # turn); the final user-facing answer stays on the chain.
+            local_tool_rounds=bool(getattr(
+                cfg, "brain_local_tool_rounds", True)))
         print(f"[brain] cloud mode: {client.describe()}"
               + ("" if use_local else " (local ollama EXCLUDED)"))
         if not use_local:

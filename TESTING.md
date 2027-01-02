@@ -31,7 +31,7 @@ What it proves, section by section (exit 0 = `ALL GREEN`):
 | 4–6 | real Ollama: qwen3.5:2b the PLANNER brain answers text with the REAL brain payload (v26: the eyes live on the UI-TARS island — section 6/6d prove them, qwen never sees a pixel) | `ollama serve` |
 | 6 | **the eyes**: image analysis through the VLA island — a real frame in, a description back (v26 model law) | llama-server on :8080 + a real screen |
 | 6c | **the injection hop**: a portal keypress lands in a REAL GTK window | portal consent (one-time) |
-| 6d | **UI-TARS-2B**: pixel-accurate click self-test (two targets, ≤60 px) + the browser mockup (address bar in the top band, search box in the middle — the live trap) | llama-server on :8080 |
+| 6d | **UI-TARS-2B**: pixel-accurate click self-test (two targets, ≤60 px) + the browser mockup graded by RECTANGLE containment (v27: a click inside the address bar / search box is a pass; center distance stays in the line as info) | llama-server on :8080 |
 | 6e | **the scene driver**: type+click+scroll+combo on a real practice window, verified by the app's TRUE state + before/after AT-SPI diff | AT-SPI on |
 | 6f | **the island confirm loop**: the ask shows on the pill, YES chip clicked, agent worker unblocked | offscreen Qt (always runs) |
 | 7 | voice files on disk (piper + whisper-base) | — |
