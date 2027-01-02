@@ -215,6 +215,25 @@ Mic needs `pip install sounddevice` plus PipeWire/PulseAudio. When the mic
 is on you will see `[mic] listening — just talk to the cat`; end a request
 with a short pause (~0.6s of silence) and Dexter will think, act, and speak.
 
+### The hands lane (v24)
+
+Pure ground-control requests run with **zero model calls on the critical
+path** — no cloud, no 2B, no AT-SPI tree:
+
+```text
+you> now click on the searchbar and type youtube.com
+[hands] click the searchbar ... [hands] type youtube.com ...
+Clicked the searchbar and typed youtube.com, meow!
+```
+
+Every segment must be a hands verb (`click ... / type ... / press ...
+/ scroll up|down / open ...`). Click goes through the UI-TARS VLA hand
+(eyes+hand on llama-server, started by the preflight); the rest go through
+the portal keys. Anything else ("... and search for X") escalates to the
+brain loop as before; a failing hands step hands the remainder to the
+brain with the completed steps named. Browsers whose AT-SPI tree is empty
+(started before the a11y flip) are exactly the case the VLA hand covers.
+
 ### Hotkeys & always-active
 
 The cat is **always active** while running: mic always listening (VAD cuts

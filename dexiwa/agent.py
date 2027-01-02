@@ -47,6 +47,7 @@ from .prompts import (
 from .tools.registry import Registry, ToolContext
 
 from .fastpath import FastGrammar, spoken_for
+from .hands_lane import parse_hands_steps
 from .decision import DecisionRouter
 from .slots import SlotManager
 from .latency import LatencyLog, now as _now
@@ -439,6 +440,19 @@ class Agent:
             last_user -= 1
             get_convo().think(
                 f"ctx budget: dropped old {dropped.get('role')} message")
+        # v24: the window must START on a user turn. Popping the fat tool
+        # results one-by-one can strand the head of a past turn (an
+        # assistant/tool message before any user message) -- the local
+        # replay loses its pairing, and strict cloud providers reject the
+        # whole shape ("function call turn comes immediately after a user
+        # turn"). Snap the stranded head off; the current turn always ends
+        # with a user message, so the snap can never eat it.
+        if any(m.get("role") == "user" for m in self.history):
+            while self.history and self.history[0].get("role") != "user":
+                dropped = self.history.pop(0)
+                get_convo().think(
+                    f"ctx budget: dropped stranded head message "
+                    f"({dropped.get('role')})")
 
     def _shrink_for_retry(self) -> bool:
         """Emergency shrink after a context-overflow 400: delete every
@@ -562,6 +576,9 @@ class Agent:
         if not text:
             get_convo().route("noise (cleaned)", _now() - clocks["wake"])
             return {"spoken": "", "actions": [], "route": "noise"}
+        # v24: the raw user text of THIS turn, for the typing-echo veto
+        # below (a typing tool's text must be text the user asked for).
+        self._turn_user_text = text
         try:
             # -- Layer 0a: smalltalk, zero model calls (hello in 0ms, not
             # minutes — live complaint 2026-12-25; Dive Makeup micro-command
@@ -605,6 +622,54 @@ class Agent:
                         f"{hit['tool']} failed: {str(result.get('error', ''))[:160]}; " \
                         f"try a proper plan instead]"
                 self._status("thinking ...")
+            # -- Layer 0c (v24): the hands lane. THE LIVE LAW (2027-01-01
+            # log): "now click on the searchbar and type youtube.com"
+            # burned 169 s of cloud failover + 2B flailing while the VLA
+            # hand sat armed. freefall's instant-command law extended to
+            # sequences: when EVERY segment of the request is a ground
+            # verb (click/type/press/scroll/open), the hands run directly
+            # -- no model on the critical path at all. Any non-hands
+            # segment -> parse_hands_steps returns None and the request
+            # flows to the router/brain exactly as before. --
+            if not escalated and hit is None:
+                hands = parse_hands_steps(text)
+                if hands:
+                    clocks["routed"] = _now()
+                    done: list[str] = []
+                    for step in hands:
+                        self._check_cancelled()
+                        self._status(f"{step['say']} ...")
+                        result = self._dispatch(step["tool"], step["args"])
+                        clocks["acted"] = _now()
+                        actions.append(step["tool"])
+                        if not result.get("ok"):
+                            # RC-2 (the v23 compound law): hands failed
+                            # mid-chain -> the brain plans the REST, told
+                            # exactly what already ran -- it must NOT redo
+                            # the completed steps (no second Firefox).
+                            done_txt = "; ".join(done) if done else "nothing"
+                            err = str(result.get("error", ""))[:160]
+                            text = (
+                                f"{text}\n[system note: my hands lane "
+                                f"already ran: {done_txt}. Its step "
+                                f"'{step['say']}' failed: {err}. Plan the "
+                                "REMAINING steps yourself, and do NOT "
+                                "repeat the steps that already ran.]"
+                            )
+                            escalated = True
+                            self._status("thinking ...")
+                            break
+                        done.append(f"{step['say']}")
+                    else:
+                        spoken = " and ".join(s["past"] for s in hands) \
+                                 + ", meow!"
+                        self.speak_cb(spoken)
+                        clocks["spoken"] = _now()
+                        self._log_latency("hands", clocks, actions, True)
+                        get_convo().route(
+                            "hands", clocks["spoken"] - clocks["wake"], actions)
+                        return {"spoken": spoken, "actions": actions,
+                                "route": "hands"}
             if escalated:
                 clocks["routed"] = _now()
             elif self.router is not None and self.router.enabled:
@@ -715,6 +780,37 @@ class Agent:
                     name = fn.get("name", "")
                     args = fn.get("arguments", {})  # object per docs probe
                     fp = _fingerprint(name, args)
+                    # -- v24 echo veto (live 2027-01-01, the 169 s turn): the
+                    # LOCAL 2B fallback answered with a greeting AND a
+                    # tool call to type ITS OWN greeting into the window --
+                    # type_text("Hello! How can I help you today?").
+                    # Deterministic code veto, the repo law: a typing tool's
+                    # text must be text the USER asked for (it appears in
+                    # this turn's user message) -- never the model's own
+                    # reply echoing back out of the keyboard. --
+                    if name in ("type_text", "type_into_element"):
+                        typed = str((args or {}).get("text", "") or "").strip()
+                        rcontent = str(reply.get("content", "") or "").strip()
+                        if (typed and rcontent
+                                and typed not in (self._turn_user_text or "")
+                                and (typed == rcontent or typed in rcontent
+                                     or rcontent in typed)):
+                            self.history.append({
+                                "role": "tool",
+                                "content": (
+                                    "[veto: I refused to type my own reply "
+                                    "into the window -- that text is not what "
+                                    "you asked me to type. Type only what the "
+                                    "user asked for, or ask them.]"
+                                ),
+                                "tool_name": name,
+                            })
+                            failed_calls[fp] = (
+                                name, "echo veto (typing own reply)",
+                                str(args)[:120])
+                            tool_misses += 1
+                            actions.append(name)
+                            continue
                     if fp in failed_calls:
                         # localdive :527-547: never re-run a call that
                         # already failed this turn -- steer, don't burn
@@ -738,14 +834,30 @@ class Agent:
                     clocks["acted"] = _now()
                     actions.append(name)
                     if not result.get("ok"):
-                        err = str(result.get("error", ""))[:160]
+                        raw_err = str(result.get("error", ""))[:160]
+                        err = raw_err
+                        if err.startswith("invalid_args"):
+                            # v24 (freefall's bad_command law, lines.rs:130):
+                            # the executor's error must TELL the model what
+                            # the tool needs -- "click needs x y", not a bare
+                            # "missing required 'target'" the 2B model
+                            # cannot recover from.
+                            try:
+                                schema = self.registry.tools[name].schema or {}
+                                req = schema.get("required") or []
+                            except Exception:
+                                req = []
+                            if req:
+                                err = (f"{err} (this tool needs: "
+                                       f"{', '.join(req)})")
                         failed_calls[fp] = (name, err, str(args)[:120])
                         tool_misses += 1
                         # NOCA executor.py :545: the failure text carries
                         # the steering, so the 2B model reads WHY a retry
                         # cannot help right where the error is
                         content = (
-                            str(result)[:400]
+                            (f"{err} " if err != raw_err else "")
+                            + str(result)[:400]
                             + f" [{name} failed; this exact call cannot "
                               "change the outcome — observe again or use "
                               "another approach]"

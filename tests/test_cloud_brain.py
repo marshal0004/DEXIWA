@@ -459,7 +459,11 @@ class TestRawModeRetry:
             str(tmp_path), raw)
         res = agent.handle("click the search box and type hello")
         assert ran == [{"q": "hello"}]          # the tool actually ran
-        assert res["actions"] == ["probe_tool"]
+        # v24: this live phrase is now a hands sequence, so the hands lane
+        # tries uitars_click FIRST (not registered here -> unknown_tool),
+        # RC-2 escalates to the brain, and the brain's raw-mode recovery
+        # runs the probe. The tool itself still ran exactly once.
+        assert res["actions"] == ["uitars_click", "probe_tool"]
         # call 1 = normal (with tools, died with the XML 500), call 2 = the
         # raw retry (NO tools param, extracted client-side); call 3 = the
         # next round after the tool result. The SHAPE is what matters:

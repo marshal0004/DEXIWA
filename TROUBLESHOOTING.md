@@ -708,3 +708,59 @@ ydotool or any other commands must be run automatically."
 4. **The manual equivalent** (still works, now optional):
    llama-server, ollama serve, ydotoold, the a11y bus — all started by
    the preflight; see README's Run section.
+
+## 20. v24 — the hands lane, the honest google round (the 2027-01-01
+log: "still you can see dexiwa cant type, cant find, can scroll, can
+use mouse or cant click nothing is working")
+
+The log: "now click on the searchbar and type youtube.com" -> [route]
+llm (max rounds) **169685 ms**, with every cloud provider failing at
+exactly the wrong moment (groq free-tier window / WAF, google 400,
+cloudflare empty stream) and the LOCAL 2B fallback flailing:
+`dexter_click({})` with NO arguments, `read_elements` against a Firefox
+that publishes no AT-SPI tree (started before the bus flip), and the
+insult on top: the 2B typed **its own greeting** into the window —
+`type_text("Hello! How can I help you today?")`. The reference reading
+(freefall, autumn, jiwa, opensky — cloned and read 2027-01-02, not
+guessed) settled the architecture questions:
+
+- freefall: "instant commands ('scroll down', 'type hi') need no
+  model"; every malformed command is a `bad_command: <reason>` RESULT
+  fed back to the model — never a dead end.
+- autumn: the first step of a plan runs AT_ONCE; a small local model is
+  never left waiting behind the cloud.
+- jiwa: the whole step batch is validated BEFORE any input; a text-JSON
+  reply is refused outright.
+- none of them use AT-SPI as the primary lane for browsers at all — the
+  eyes (screenshot -> grounding model) are; dexiwa's VLA hand
+  (UI-TARS-2B on llama-server) was armed the whole time.
+
+1. **The hands lane** (`dexiwa/hands_lane.py`, Layer 0c in
+   `agent.handle`): a request whose EVERY segment is a ground verb
+   (click / type-enter / press-hit / scroll / open) runs the sequence
+   directly — click via `uitars_click` (the VLA eyes+hand), the rest
+   via the portal keys — **zero model calls on the critical path**.
+   "now click on the searchbar and type youtube.com" is now a ~5 s
+   click+type, no cloud, no AT-SPI tree, no 2B. A non-hands segment
+   ("... and search for X") declines the lane (None) and the request
+   escalates exactly as v23 said; a failing hands step RC-2 escalates
+   to the brain naming what already ran.
+2. **The google structure fix** (`dexiwa/brain_router.py`
+   `_sanitize_openai_history`): the 400 "Please ensure that function
+   call turn comes immediately after a user turn or after a function
+   response" had two code causes: (a) the history window could START
+   mid-round (`history[-max_history_turns:]`, the ctx trim) — the
+   window is now re-based to the first user turn (leading system
+   survives; `agent._trim_history_to_budget` snaps the same way); (b)
+   the 2B's echo reply carries content AND tool_calls in ONE assistant
+   turn, which Gemini cannot map — for google the text of a mixed turn
+   is dropped on the wire (the history keeps it for the local replay).
+   And every UNSIGNED call of a multi-call turn now carries the
+   documented dummy signature (v22 stamped only call #1).
+3. **The typing-echo veto** (`dexiwa/agent.py`): a typing tool whose
+   text is the model's own reply — and not text the user asked for —
+   is refused deterministically; the veto lands as a tool message that
+   tells the model why. The keyboard is never the model's megaphone.
+4. **bad_command hints** (`dexiwa/agent.py`): an `invalid_args` failure
+   now names the tool's required fields ("this tool needs: target") —
+   freefall's law: the executor teaches, the model recovers.

@@ -504,17 +504,33 @@ def _sanitize_openai_history(messages: list[dict],
                 if isinstance(c, dict):
                     call_n += 1
                     fixed.append(_fix_tool_call(c, call_n, keep_signature=google))
-            if google and fixed and \
-                    not any("extra_content" in c for c in fixed):
-                # the call was born unsigned (local brain -> failover):
-                # Google's own documented dummy passes validation
-                fixed[0]["extra_content"] = {
-                    "google": {"thought_signature": "skip_thought_signature_validator"}}
+            if google:
+                # v24: EVERY unsigned call in the turn needs the dummy -- a
+                # MULTI-call turn (open_app + web_search from the local
+                # brain) left call #2 unsigned and Google answered 400 on
+                # the next replay. The v22 single-stamp only covered the
+                # first call.
+                for c in fixed:
+                    if "extra_content" not in c:
+                        c["extra_content"] = {
+                            "google": {"thought_signature":
+                                       "skip_thought_signature_validator"}}
             m["tool_calls"] = fixed
             pending_ids = [c["id"] for c in fixed]
             content = m.get("content")
             if content is None or content == "":
                 m.pop("content", None)   # tool-call turns carry no text
+            elif google:
+                # v24 (live 2027-01-01 log): Gemini's compat layer cannot
+                # map text + functionCall parts in ONE model turn -- the
+                # 2B local fallback's echo shape (content "Hello! How
+                # can I help you today?" riding the type_text call) got
+                # the next google request a 400 "Please ensure that
+                # function call turn comes immediately after a user turn
+                # or after a function response". The calls ARE the turn:
+                # the text is dropped on the google wire only -- the
+                # caller-owned history keeps it for the local replay.
+                m.pop("content", None)
         elif "tool_calls" in m:
             m.pop("tool_calls", None)     # [] or non-list: not a call
             pending_ids = []
@@ -537,6 +553,19 @@ def _sanitize_openai_history(messages: list[dict],
         # strict providers reject unknown fields on the message
         m = {k: v for k, v in m.items() if k in _OPENAI_MSG_KEYS}
         out.append(m)
+    # v24 (live 2027-01-01/02 logs): the slice `history[-max_history_turns:]`
+    # and the ctx trim can start the window MID-ROUND -- a function
+    # call/response turn with no user turn before it. Gemini's compat
+    # layer rejects the whole request ("Please ensure that function call
+    # turn comes immediately after a user turn or after a function
+    # response"). Re-base: drop the stranded head up to (not including)
+    # the first user turn; a leading system turn survives.
+    lead = 1 if (out and str(out[0].get("role")) == "system") else 0
+    i = lead
+    while i < len(out) and str(out[i].get("role")) != "user":
+        i += 1
+    if lead < i < len(out):
+        out = out[:lead] + out[i:]
     return out
 
 
