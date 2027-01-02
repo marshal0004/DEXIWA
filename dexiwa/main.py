@@ -65,6 +65,11 @@ def build_agent(cfg, speak_cb=None, confirm=None, status_cb=None,
             cloud, local=local if use_local else None,
             timeout=float(getattr(cfg, "brain_timeout_s", 90.0)),
             state_path=state_path,
+            # v25 (the user's law, 2027-01-02): qwen3.5 is the PLANNER —
+            # it never sees images. Image action = UI-TARS; image
+            # analysis = the cloud vision line. cfg.local_vision restores
+            # the old local-eyes fallback for fully-offline setups.
+            local_vision=bool(getattr(cfg, "local_vision", False)),
             hard_down_s=float(getattr(cfg, "brain_hard_down_s", 6 * 3600.0)))
         print(f"[brain] cloud mode: {client.describe()}"
               + ("" if use_local else " (local ollama EXCLUDED)"))

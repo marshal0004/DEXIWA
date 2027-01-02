@@ -128,11 +128,15 @@ class TestParseHands:
     def test_the_live_phrase(self):
         steps = parse_hands_steps(
             "now click on the searchbar and type youtube.com")
-        assert steps is not None and len(steps) == 2
+        # v25: the searchbar type SUBMITS (jiwa's newline law) — the
+        # enter step is appended deterministically
+        assert steps is not None and len(steps) == 3
         assert steps[0]["tool"] == "uitars_click"
         assert steps[0]["args"]["target"] == "the searchbar"
         assert steps[1]["tool"] == "type_text"
         assert steps[1]["args"]["text"] == "youtube.com"
+        assert steps[2]["tool"] == "press_key"
+        assert steps[2]["args"]["combo"] == "enter"
 
     def test_single_click_is_hands(self):
         steps = parse_hands_steps("click the search box")
@@ -197,6 +201,10 @@ class TestHandsLaneAgent:
             return {"ok": True, "typed_chars": len(args["text"]),
                     "via": "portal"}
 
+        def press_key(ctx, args):
+            ran.append(("press_key", args["combo"]))
+            return {"ok": True, "combo": args["combo"], "via": "portal"}
+
         return ran, [
             ("uitars_click",
              {"type": "object",
@@ -208,6 +216,11 @@ class TestHandsLaneAgent:
               "properties": {"text": {"type": "string", "minLength": 1}},
               "required": ["text"], "additionalProperties": False},
              type_text),
+            ("press_key",
+             {"type": "object",
+              "properties": {"combo": {"type": "string", "minLength": 1}},
+              "required": ["combo"], "additionalProperties": False},
+             press_key),
         ]
 
     def test_live_phrase_zero_model_calls(self):
@@ -215,10 +228,12 @@ class TestHandsLaneAgent:
         agent, fake, spoken = hands_agent([], tools)
         out = agent.handle("now click on the searchbar and type youtube.com")
         assert out["route"] == "hands"
-        assert out["actions"] == ["uitars_click", "type_text"]
+        # v25: the enter step is appended (searchbar submission law)
+        assert out["actions"] == ["uitars_click", "type_text", "press_key"]
         # both hands ran, in order, and the brain was never asked
         assert ran == [("uitars_click", "the searchbar"),
-                       ("type_text", "youtube.com")]
+                       ("type_text", "youtube.com"),
+                       ("press_key", "enter")]
         assert fake.calls == []
         # the spoken summary tells the user exactly what happened
         assert any("clicked" in s and "typed" in s for s in spoken)

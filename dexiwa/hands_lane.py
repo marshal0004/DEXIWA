@@ -198,6 +198,39 @@ def parse_hands_steps(text: str) -> list[dict] | None:
             steps.append(step)
         if len(steps) == 1 and steps[0]["tool"] != "uitars_click":
             return None
-        return steps
+        return _append_submit(steps)
     except Exception:
         return None
+
+
+#: v25 — the submission law (jiwa app/controls/cost.js:220: `action ===
+#: "type" && /[\r\n]/.test(step.text)` — a typed line break RUNS the thing
+#: typed before it). A deterministic hands sequence types into a SEARCH
+#: BAR exactly when the user expects the query to run: "click the
+#: searchbar and type youtube.com" that never submits LOOKS broken even
+#: when the click and the typing landed perfectly (the 2027-01-02 "5%"
+#: verdict: text sits in the box, nothing loads). The lane therefore
+#: appends the press-enter step when a type step follows a click on a
+#: search/address bar; jiwa's planner does the same with the newline.
+_SEARCHBAR = re.compile(
+    r"\b(?:search|address|url|omnibox)\s*(?:bar|box)\b"
+    r"|\bsearch\s*field\b|\bomnibox\b",
+    re.IGNORECASE)
+
+
+def _append_submit(steps: list[dict]) -> list[dict]:
+    """Type-into-a-searchbar submits: append the enter step (jiwa's law)."""
+    for i in range(1, len(steps)):
+        click, after = steps[i - 1], steps[i]
+        if (click.get("tool") == "uitars_click"
+                and after.get("tool") == "type_text"
+                and _SEARCHBAR.search(
+                    str((click.get("args") or {}).get("target", "")))):
+            steps.insert(i + 1, {
+                "tool": "press_key",
+                "args": {"combo": "enter"},
+                "say": "press enter",
+                "past": "pressed enter to run it",
+            })
+            break
+    return steps

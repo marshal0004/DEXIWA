@@ -108,6 +108,15 @@ class UITarsError(RuntimeError):
     """The UI-TARS island refused or failed; never leaks to other lanes."""
 
 
+#: v25: the ONE live hand, set when register_uitars_tools arms it. The
+#: brain-facing surface stays the single uitars_click tool (the island
+#: law), but look_and_click (tools/desktop.py) checks this instead of
+#: grounding through the qwen vision loop — the user's model law:
+#: image ACTION goes to the VLA, the planner (qwen3.5) never sees pixels.
+#: None when llama-server is down (the vision-loop fallback stays).
+SHARED_HAND: "UITarsHand | None" = None
+
+
 def build_uitars_prompt(target: str) -> str:
     """The System-1 grounding template (localdive uitars.py:12-19, VERBATIM).
 

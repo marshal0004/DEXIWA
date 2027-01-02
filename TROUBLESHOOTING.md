@@ -764,3 +764,63 @@ guessed) settled the architecture questions:
 4. **bad_command hints** (`dexiwa/agent.py`): an `invalid_args` failure
    now names the tool's required fields ("this tool needs: target") —
    freefall's law: the executor teaches, the model recovers.
+
+## 21. v25 — the self-mask, the submit law, the model law (the
+2027-01-02 log: "still dexiwa is only working 5%")
+
+The log: `uitars_click({'target': 'the searchbar'})` reported
+`ok: clicked [689, 1017]` then `[607, 735]` — coordinates in the cat's
+own bottom band, not the Firefox search box — followed by
+`settle: busy, settle_ms: 8002` on EVERY verb, and typing that went
+nowhere visible. Three separate root causes, all DEXIWA's own, all
+fixed with the reference repos' laws (jiwa cloned and read 2027-01-03,
+not guessed):
+
+1. **The cat was IN the grounding frame.** The avatar (always-on-top,
+   strolls the lower half, 40 ms animation) and the island are inside
+   every screenshot the VLA grounds. The same pipeline is 11 px-accurate
+   on a clean frame (verify 6d: circle=11px square=6px), so the model
+   was not broken — it was looking at a screen whose most salient
+   "searchbar-looking" interactive thing was the cat's own face. jiwa's
+   answer (app/main.js share(): "The bar stays above other windows, so
+   it would cover GNOME's dialog" -> `bar.hide()`): the assistant's own
+   overlay never gets to interfere. **Fix:** the whole hands sequence
+   runs self-masked (`dexiwa/platform/selfmask.py`) — the cat + island
+   hide through the UI thread for look-click-type-settle, then reappear.
+   `selfmask_enabled: false` in `config.json` turns it off.
+2. **The cat's own animation poisoned the settle clock.** The churn
+   probe reads "seconds since the screen last changed"; a 40 ms self
+   repaint means that is always ~0.1 s, so the cua doctrine (3 s quiet,
+   8 s bound) NEVER converged — 16 s of the 19.6 s turn was settle, not
+   acting. **Fix:** hands steps settle on their own short policy
+   (0.8 s quiet, 2.5 s bound, `dexiwa/platform/settle.py`), and they
+   settle while the cat is hidden, so the reading is the REAL desktop.
+   A fresh-frame wait (0.8 s of stillness, bounded 2 s) also runs BEFORE
+   each grounding, so the VLA never grounds a mid-animation frame
+   (freefall's change-gated screen stream law).
+3. **Nothing submitted.** "click the searchbar and type youtube.com"
+   left the text sitting in the box — Enter was never pressed, so even
+   a perfect click+type LOOKED broken. **Fix (jiwa cost.js:220, the
+   newline-runs-the-command law):** a type step that follows a click on
+   a search/address/url bar gets the press-enter step appended
+   deterministically (`dexiwa/hands_lane.py`).
+
+And the **model law** (the user's own words: "the vlm or image action or
+analysis must go only on UI-TARS-2B VLA; the qwen model is only for
+planner"): `local_vision` now defaults to FALSE — the local qwen3.5
+planner never receives an image even as a fallback. Image action =
+UI-TARS (uitars_click, and look_and_click routes through the live VLA
+hand); image analysis = the cloud vision line (gemini → cloudflare).
+Fully-offline setups set `"local_vision": true` in `config.json` to
+restore the old local eyes.
+
+**What you should see on a `now click on the searchbar and type
+youtube.com` turn now:** the cat and island disappear for ~2-4 s (that
+is the self-mask), the click lands on the real search box, the text
+types, Enter presses, the page loads, the cat reappears and says
+"clicked the searchbar, typed youtube.com and pressed enter to run it,
+meow!". If the click STILL lands wrong after this, send the
+`conversation.txt` turn plus `verify.sh` section 6d output — with the
+cat out of the frame, that is a model/serving issue (llama-server
+template or quant), not a routing one, and the next step is trying the
+FP16/BF16 gguf or a different UI-TARS build.

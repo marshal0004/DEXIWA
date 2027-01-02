@@ -601,7 +601,7 @@ class BrainRouter:
                  local: OllamaClient | None = None,
                  timeout: float = 90.0,
                  cooldown_s: float = 60.0,
-                 local_vision: bool = True,
+                 local_vision: bool = False,
                  state_path: str | None = None,
                  hard_down_s: float | None = None):
         self.providers = list(providers)
@@ -612,6 +612,10 @@ class BrainRouter:
         #: the class default (6 h). 0 disables the hard-down rule.
         self.hard_down_s = float(
             hard_down_s if hard_down_s is not None else self._HARD_DOWN_S)
+        #: v25 (the user's model law, 2027-01-02): the local planner
+        #: (qwen3.5) NEVER sees an image by default — image action rides
+        #: the UI-TARS VLA, image analysis rides the cloud vision line.
+        #: True restores the old local-eyes last-resort fallback.
         self.local_vision = bool(local_vision)
         #: v13: daily budget counters persist here so a restart never
         #: resets the free-tier day (best-effort; unreadable = start at 0).

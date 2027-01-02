@@ -635,41 +635,53 @@ class Agent:
                 hands = parse_hands_steps(text)
                 if hands:
                     clocks["routed"] = _now()
+                    # v25: the whole hands sequence runs (a) SELF-MASKED —
+                    # the cat + island are hidden, so the VLA grounds and
+                    # clicks the REAL desktop (2027-01-02 root cause: both
+                    # live "searchbar" answers landed in the avatar's band,
+                    # and the avatar's own 40 ms animation kept the churn
+                    # probe busy for the full 8 s bound twice) — and (b) on
+                    # the short hands settle policy (16 s of the 19.6 s
+                    # live turn was settle, not acting).
+                    from .platform import selfmask
+                    from .platform.settle import hands_mode
+
                     done: list[str] = []
-                    for step in hands:
-                        self._check_cancelled()
-                        self._status(f"{step['say']} ...")
-                        result = self._dispatch(step["tool"], step["args"])
-                        clocks["acted"] = _now()
-                        actions.append(step["tool"])
-                        if not result.get("ok"):
-                            # RC-2 (the v23 compound law): hands failed
-                            # mid-chain -> the brain plans the REST, told
-                            # exactly what already ran -- it must NOT redo
-                            # the completed steps (no second Firefox).
-                            done_txt = "; ".join(done) if done else "nothing"
-                            err = str(result.get("error", ""))[:160]
-                            text = (
-                                f"{text}\n[system note: my hands lane "
-                                f"already ran: {done_txt}. Its step "
-                                f"'{step['say']}' failed: {err}. Plan the "
-                                "REMAINING steps yourself, and do NOT "
-                                "repeat the steps that already ran.]"
-                            )
-                            escalated = True
-                            self._status("thinking ...")
-                            break
-                        done.append(f"{step['say']}")
-                    else:
-                        spoken = " and ".join(s["past"] for s in hands) \
-                                 + ", meow!"
-                        self.speak_cb(spoken)
-                        clocks["spoken"] = _now()
-                        self._log_latency("hands", clocks, actions, True)
-                        get_convo().route(
-                            "hands", clocks["spoken"] - clocks["wake"], actions)
-                        return {"spoken": spoken, "actions": actions,
-                                "route": "hands"}
+                    with selfmask.hidden(), hands_mode():
+                        for step in hands:
+                            self._check_cancelled()
+                            self._status(f"{step['say']} ...")
+                            result = self._dispatch(step["tool"], step["args"])
+                            clocks["acted"] = _now()
+                            actions.append(step["tool"])
+                            if not result.get("ok"):
+                                # RC-2 (the v23 compound law): hands failed
+                                # mid-chain -> the brain plans the REST, told
+                                # exactly what already ran -- it must NOT redo
+                                # the completed steps (no second Firefox).
+                                done_txt = "; ".join(done) if done else "nothing"
+                                err = str(result.get("error", ""))[:160]
+                                text = (
+                                    f"{text}\n[system note: my hands lane "
+                                    f"already ran: {done_txt}. Its step "
+                                    f"'{step['say']}' failed: {err}. Plan the "
+                                    "REMAINING steps yourself, and do NOT "
+                                    "repeat the steps that already ran.]"
+                                )
+                                escalated = True
+                                self._status("thinking ...")
+                                break
+                            done.append(f"{step['say']}")
+                        else:
+                            spoken = " and ".join(s["past"] for s in hands) \
+                                     + ", meow!"
+                            self.speak_cb(spoken)
+                            clocks["spoken"] = _now()
+                            self._log_latency("hands", clocks, actions, True)
+                            get_convo().route(
+                                "hands", clocks["spoken"] - clocks["wake"], actions)
+                            return {"spoken": spoken, "actions": actions,
+                                    "route": "hands"}
             if escalated:
                 clocks["routed"] = _now()
             elif self.router is not None and self.router.enabled:

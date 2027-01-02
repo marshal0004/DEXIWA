@@ -215,15 +215,15 @@ Mic needs `pip install sounddevice` plus PipeWire/PulseAudio. When the mic
 is on you will see `[mic] listening — just talk to the cat`; end a request
 with a short pause (~0.6s of silence) and Dexter will think, act, and speak.
 
-### The hands lane (v24)
+### The hands lane (v24) — now self-masked and self-submitting (v25)
 
 Pure ground-control requests run with **zero model calls on the critical
 path** — no cloud, no 2B, no AT-SPI tree:
 
 ```text
 you> now click on the searchbar and type youtube.com
-[hands] click the searchbar ... [hands] type youtube.com ...
-Clicked the searchbar and typed youtube.com, meow!
+[hands] click the searchbar ... [hands] type youtube.com ... press enter ...
+clicked the searchbar, typed youtube.com and pressed enter to run it, meow!
 ```
 
 Every segment must be a hands verb (`click ... / type ... / press ...
@@ -233,6 +233,31 @@ the portal keys. Anything else ("... and search for X") escalates to the
 brain loop as before; a failing hands step hands the remainder to the
 brain with the completed steps named. Browsers whose AT-SPI tree is empty
 (started before the a11y flip) are exactly the case the VLA hand covers.
+
+**v25 — why your clicks landed nowhere (the 2027-01-02 live root cause):**
+the VLA grounded frames that contained DEXIWA's own always-on-top cat and
+island — on a quiet desktop the only "searchbar-looking" interactive thing
+can be the cat's own face, and both live answers landed in the cat's band
+while the same pipeline is 11 px-accurate on a clean frame (verify 6d). The
+whole hands sequence now runs **self-masked**: the cat and island windows
+hide (through the UI thread) while the VLA looks, clicks, types and
+settles, then reappear — jiwa hides its own always-on-top bar the same way
+when it would interfere. Two more reference-repo laws landed with it:
+
+- typing into a search/address bar **submits** — the press-enter step is
+  appended deterministically (jiwa's newline law: text that just sits in
+  the box looks broken even when the click and typing were perfect);
+- the settle clock for hands steps is short (0.8 s quiet, 2.5 s bound) —
+  the cat's own 40 ms animation used to keep the churn probe busy for the
+  full 8 s bound on every verb (16 s of the 19.6 s live turn was settle,
+  not acting).
+
+**v25 — the model law:** qwen3.5 is the planner and NEVER sees an image by
+default (`"local_vision": true` in `config.json` restores the old local
+eyes fallback for fully-offline setups). Image ACTION rides UI-TARS
+(`uitars_click`, and `look_and_click` too when the island is live); image
+ANALYSIS (what's on my screen) rides the cloud vision line
+(gemini → cloudflare).
 
 ### Hotkeys & always-active
 

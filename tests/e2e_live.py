@@ -593,10 +593,16 @@ def e2e_app() -> None:
     check("app.greeting-tts-wav-written", wav.is_file() and wav.stat().st_size > 1000,
           f"{wav} ({wav.stat().st_size if wav.exists() else 0} bytes)")
     check("app.terminal-input-lane", "terminal ready" in low)
-    # router(escalate) + brain round 1 (tools -> list_dir) + round 2 (final)
-    # = 3 Ollama requests; "hello" is smalltalk: ZERO model calls by design.
-    check("app.brain-turns-served", len(rec.requests) - before == 3,
-          f"{len(rec.requests) - before} ollama requests (router + 2 brain)")
+    # router(escalate) + the brain's tool round(s). Two valid shapes
+    # since v23's compound fall-through: 3 requests (router + tool round
+    # + final round) or 2 requests (router + one round whose reply
+    # carries the tool call AND the final answer -- the live 2027-01-02
+    # verify run hit exactly this shape). "hello" is smalltalk: ZERO
+    # model calls by design. Either way the brain lane REALLY served
+    # the turn through the harness (>= 2 real Ollama requests).
+    n_req = len(rec.requests) - before
+    check("app.brain-turns-served", 2 <= n_req <= 3,
+          f"{n_req} ollama requests (router + brain rounds)")
     check("app.mic-or-fallback-announced",
           "[mic]" in low or "listening" in low or "mic=off" in low)
     # the app's own latency log proves the tool round really dispatched

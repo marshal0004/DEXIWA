@@ -30,11 +30,85 @@ layer practices.
 from __future__ import annotations
 
 import os
+from contextlib import contextmanager
 
-from .user_activity import Activity, Idle, Policy, busy_refusal, wait_until_idle
+from .user_activity import (SETTLE, POLL, Activity, Idle, Policy,
+                            busy_refusal, wait_until_idle)
 
 #: The env that turns the settle machinery off (latency kill switch).
 ENV = "DEXIWA_SETTLE"
+
+# ---------------------------------------------------------------------------
+# v25 — the two ground-control policies (the 2027-01-02 live law).
+#
+# The cua Doctrine (3 s quiet, 8 s bound) governs a HUMAN's input cadence.
+# The live log proved it is the wrong clock for a hands SEQUENCE chained
+# by a machine: churn-quiet never happened while the cat animated itself
+# every 40 ms, so every verb burned the full 8 s bound — 16 s of the
+# 19.6 s turn was settle, not acting. The hands lane and the pre-ground
+# wait therefore run their own shorter policies, and (selfmask) they run
+# with the cat hidden, so the churn reading finally describes the REAL
+# desktop (freefall's law: the planner acts on a CHANGE-GATED, fresh
+# frame — clients/README.md "Screen stream, change-gated, timestamped";
+# jiwa deepseek-task.js: "Recheck after each change of window, page or
+# focus").
+# ---------------------------------------------------------------------------
+
+#: Hands steps chain in ~1 s each; churn needs only ~0.8 s of stillness
+#: to call the screen fresh, and never blocks the chain past 2.5 s.
+HANDS_IDLE_S = 0.8
+HANDS_BOUND_S = 2.5
+HANDS_POLICY = Policy(idle_threshold=HANDS_IDLE_S, settle=SETTLE,
+                       bound=HANDS_BOUND_S, poll=POLL)
+
+#: The pre-grounding fresh wait: a frame is fresh when the screen has
+#: been still 0.8 s; a screen still churning at the 2 s bound is used
+#: anyway and REPORTED as churning (honest, never a failure).
+GROUND_IDLE_S = 0.8
+GROUND_BOUND_S = 2.0
+GROUND_POLICY = Policy(idle_threshold=GROUND_IDLE_S, settle=SETTLE,
+                       bound=GROUND_BOUND_S, poll=POLL)
+
+_hands_mode = False
+
+
+@contextmanager
+def hands_mode():
+    """Turn the hands settle policy on for the block (reentrant, restored).
+
+    Set while the hands lane (or any ground-control sequence) runs, so
+    the tools' post-action settle uses HANDS_POLICY instead of the cua
+    doctrine — a step chain must not pay 3+ s of quiet per step.
+    """
+    global _hands_mode
+    prev = _hands_mode
+    _hands_mode = True
+    try:
+        yield
+    finally:
+        _hands_mode = prev
+
+
+def hands_policy_active() -> bool:
+    return _hands_mode
+
+
+def fresh_for_grounding() -> dict:
+    """Wait for the screen to be STILL before capturing a frame to ground.
+
+    The 2027-01-02 failure class this kills: grounding a frame taken
+    mid-animation (the click's pixel was where the target was BEFORE the
+    animation). Never fails, never raises: {'fresh': 'quiet'|'churning'|
+    'off', 'fresh_ms': int}. 'churning' is honest — the tool proceeds on
+    the freshest frame it can get and says so in its result.
+    """
+    if not settle_enabled():
+        return {"fresh": "off"}
+    outcome = wait_until_idle(GROUND_POLICY, churn_probe)
+    waited_ms = int(round(outcome.waited * 1000))
+    if isinstance(outcome, Idle):
+        return {"fresh": "quiet", "fresh_ms": waited_ms}
+    return {"fresh": "churning", "fresh_ms": waited_ms}
 
 
 def settle_enabled(env: dict | None = None) -> bool:
@@ -96,7 +170,13 @@ def settle_after_action(doing: str = "the action",
     """
     if not settle_enabled():
         return {"settle": "off"}
-    used = policy if policy is not None else Policy.DEFAULT
+    # v25: inside a hands sequence the short hands policy rules (the cua
+    # doctrine is a HUMAN-input clock; a chained machine sequence must
+    # not pay 3 s of quiet per step — 2027-01-02 live proof).
+    if policy is not None:
+        used = policy
+    else:
+        used = HANDS_POLICY if _hands_mode else Policy.DEFAULT
     outcome = wait_until_idle(used, churn_probe)
     waited_ms = int(round(outcome.waited * 1000))
     if isinstance(outcome, Idle):

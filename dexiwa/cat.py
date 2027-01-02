@@ -863,6 +863,21 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
                                 island_gate.answer(bool(val))
                         except Exception:
                             pass
+                    elif kind == "selfmask":
+                        # v25: hide/show the cat + island ON THE UI THREAD
+                        # (selfmask.hidden() from the agent's worker
+                        # thread dispatches through this queue). val is
+                        # (fn, done): run it, always set done.
+                        try:
+                            fn, done = val
+                            fn()
+                        except Exception:
+                            pass
+                        finally:
+                            try:
+                                done.set()
+                            except Exception:
+                                pass
             except queue.Empty:
                 pass
 
@@ -1248,6 +1263,32 @@ def run_gui(agent=None, cfg=None, use_mic: bool = True) -> int:
         except Exception as e:  # the island must never kill the cat
             print(f"[info] status island unavailable: {e}")
             island_win = None
+
+    # v25 — the self-mask: ground control (click/type sequences) runs with
+    # the cat + island HIDDEN. Root cause (2027-01-02 live): both VLA
+    # "searchbar" answers landed in the cat's own bottom band, and the
+    # cat's 40 ms animation kept the churn probe busy for the whole 8 s
+    # settle bound (twice). The hide/show is dispatched through the events
+    # queue so it always runs on the UI thread (Qt is not thread-safe);
+    # jiwa hides its own always-on-top bar the same way when it would
+    # interfere (app/main.js share()).
+    try:
+        from .platform import selfmask as _selfmask
+
+        def _selfmask_dispatch(fn):
+            done = threading.Event()
+            win.events.put(("selfmask", (fn, done)))
+            done.wait(0.8)  # bounded: a parked UI leaves the cat visible
+
+        if getattr(cfg, "selfmask_enabled", True):
+            _selfmask.attach(
+                [win, island_win], _selfmask_dispatch,
+                hide_settle_s=max(
+                    0.0, float(getattr(cfg, "selfmask_hide_ms", 150)) / 1000.0))
+        else:
+            _selfmask.detach()
+    except Exception as e:  # ground control must never die for this
+        print(f"[info] selfmask unavailable: {e}")
 
     # tray: the real cat still as the icon
     icon_pixmap = QPixmap(str(ASSETS_DIR / "cat-still.png"))

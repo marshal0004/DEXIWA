@@ -48,6 +48,8 @@ CLICK_SCHEMA = {
 
 
 def _make_uitars_click(hand: UITarsHand):
+    from ..platform import selfmask
+
     def uitars_click(ctx: ToolContext, args: dict) -> dict:
         target = str(args.get("target", "") or "").strip()
         if not target:
@@ -62,31 +64,58 @@ def _make_uitars_click(hand: UITarsHand):
         alive = (getattr(ctx, "state", None) or {}).get("alive")
         # T3: follow-up clicks crop around the cursor (the Dexter trick)
         roi = hand.cursor() if near_cursor else None
-        try:
-            point = hand.locate(target, roi_center=roi)
-        except UITarsError as exc:
-            return {"ok": False, "error": f"uitars: {exc}"}
-        if not point.found:
-            return {"ok": False, "error": f"not_found: {point.note or target}"}
-        try:
-            hand.click(point.x, point.y, button=button, count=count,
-                       check=alive)
-        except UITarsError as exc:
-            return {"ok": False, "error": f"uitars: {exc}"}
-        # the island contract: only clean coordinates leave the island
-        out = {"ok": True, "clicked": [point.x, point.y], "target": target,
-               "via": "uitars"}
-        # v14: the post-action settle loop (cua user_activity port) — the
-        # clicked thing (menu, page, dialog) animates in after the click.
-        # Never raises; the island contract keeps its one-line surface.
-        try:
-            from ..platform.settle import settle_after_action
-            out.update(settle_after_action())
-        except Exception:
-            out.update({"settle": "off"})
+        # v25 SELF-MASK (the 2027-01-02 root cause): the cat + island are
+        # hidden for the whole ask-look-click, so (a) the VLA cannot ground
+        # onto DEXIWA's own face (both live "searchbar" answers landed in
+        # the avatar's band) and (b) the churn reading below finally
+        # describes the REAL desktop. jiwa hides its own always-on-top bar
+        # for the same class of interference (app/main.js share()).
+        # v25 FRESH (freefall "Screen stream, change-gated, timestamped" +
+        # jiwa "Recheck after each change of window, page or focus"): the
+        # frame is captured only after the screen has been STILL — never
+        # mid-animation. Hidden while the cat animates itself every 40 ms,
+        # this converges in ~0.8 s instead of burning the 8 s cua bound.
+        with selfmask.hidden():
+            try:
+                fresh = _fresh_for_grounding()
+            except Exception:
+                fresh = {}
+            try:
+                point = hand.locate(target, roi_center=roi)
+            except UITarsError as exc:
+                return {"ok": False, "error": f"uitars: {exc}"}
+            if not point.found:
+                return {"ok": False, "error": f"not_found: {point.note or target}"}
+            try:
+                hand.click(point.x, point.y, button=button, count=count,
+                           check=alive)
+            except UITarsError as exc:
+                return {"ok": False, "error": f"uitars: {exc}"}
+            # the island contract: only clean coordinates leave the island
+            out = {"ok": True, "clicked": [point.x, point.y], "target": target,
+                   "via": "uitars"}
+            out.update(fresh)
+            # v14: the post-action settle loop (cua user_activity port) — the
+            # clicked thing (menu, page, dialog) animates in after the click.
+            # Still inside the self-mask: the churn it reads is the app's own
+            # response, not our own animation. Never raises; the island
+            # contract keeps its one-line surface.
+            try:
+                from ..platform.settle import settle_after_action
+                out.update(settle_after_action())
+            except Exception:
+                out.update({"settle": "off"})
         return out
 
     return uitars_click
+
+
+def _fresh_for_grounding() -> dict:
+    try:
+        from ..platform.settle import fresh_for_grounding
+        return fresh_for_grounding()
+    except Exception:
+        return {}
 
 
 def register_uitars_tools(registry, cfg) -> None:
@@ -119,6 +148,11 @@ def register_uitars_tools(registry, cfg) -> None:
         min_image_tokens=int(getattr(cfg, "uitars_min_image_tokens", 1024) or 1024),
         max_image_tokens=int(getattr(cfg, "uitars_max_image_tokens", 1536) or 1536),
     )
+    # v25: publish the live hand for look_and_click (tools/desktop.py) —
+    # image ACTION routes to the VLA, never through the qwen planner.
+    from ..platform import uitars as _uitars
+
+    _uitars.SHARED_HAND = hand
     registry.register(
         "uitars_click",
         "Click a visible button/link/element by DESCRIPTION using the "

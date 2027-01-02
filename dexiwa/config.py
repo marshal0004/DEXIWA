@@ -233,6 +233,21 @@ class Config:
     uitars_min_image_tokens: int = 1024       # mirror --image-min-tokens
     uitars_max_image_tokens: int = 1536       # mirror --image-max-tokens
 
+    # ---- v25: the self-mask + the model-separation law ----
+    # hide the cat + island windows during ground control (click/type
+    # sequences): the VLA grounds the REAL desktop (2027-01-02 live root
+    # cause: both "searchbar" answers landed in the avatar's own band)
+    # and the churn probe reads the real desktop, not our own animation.
+    selfmask_enabled: bool = True
+    selfmask_hide_ms: int = 150               # compositor settle after the hide
+    # the user's law (2027-01-02): "the vlm or image action or analysis
+    # must go ONLY on UI-TARS-2B VLA; qwen3.5 is only for planner". Image
+    # ACTION always rides the VLA (uitars_click / look_and_click); image
+    # ANALYSIS rides the cloud vision line. False = the local qwen NEVER
+    # receives an image even as a fallback. True restores the old
+    # local-eyes last-resort (fully-offline setups).
+    local_vision: bool = False
+
     # ---- v22: the preflight (auto-start the hands' backends) ----
     # The 2027-01-01 live law (user): when dexiwa starts (mic or --no-mic),
     # every backend it needs starts with it, in the background. The VLA

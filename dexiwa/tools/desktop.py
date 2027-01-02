@@ -738,14 +738,54 @@ def _capture_shot(ctx: ToolContext):
 
 
 def look_and_click(ctx: ToolContext, args: dict) -> dict:
-    """The localdive flow, end to end: eyes find it, hands click it."""
+    """The localdive flow, end to end: eyes find it, hands click it.
+
+    v25 — the user's model law (2027-01-02): "it must go only on
+    UI-TARS-2B VLA; the qwen model is only for planner." When the VLA
+    island is live (SHARED_HAND, set by register_uitars_tools), the
+    click's vision goes THROUGH THE VLA (self-masked, fresh frame) and
+    the qwen vision loop below is only the fallback for a down
+    llama-server — image ACTION never rides the planner model.
+    """
+    target = str(args["target"]).strip()
+    hand = None
+    try:
+        from ..platform import uitars as _uitars
+
+        hand = getattr(_uitars, "SHARED_HAND", None)
+    except Exception:
+        hand = None
+    if hand is not None:
+        from ..platform import selfmask
+
+        with selfmask.hidden():
+            try:
+                from ..platform.settle import fresh_for_grounding
+                fresh = fresh_for_grounding()
+            except Exception:
+                fresh = {}
+            try:
+                point = hand.locate(target)
+            except _uitars.UITarsError as exc:
+                return {"ok": False, "error": f"uitars: {exc}"}
+            if not point.found:
+                return {"ok": False, "error": f"not_found: {point.note or target}"}
+            try:
+                hand.click(point.x, point.y)
+            except _uitars.UITarsError as exc:
+                return {"ok": False, "error": f"uitars: {exc}"}
+            out = {"ok": True, "clicked": [point.x, point.y], "target": target,
+                   "box": list(point.box) if point.box else None,
+                   "via": "uitars"}
+            out.update(fresh)
+            out.update(_settle())  # inside the mask: churn = the app's own reply
+        return out
     vision = ctx.state.get("vision_loop")
     if vision is None:
         return {"ok": False, "error": "look_and_click needs a vision loop"}
     shot = _capture_shot(ctx)
     if shot is None:
         return {"ok": False, "error": "no screenshot to look at"}
-    target = str(args["target"]).strip()
     point = vision.locate(shot, target)
     if not point.found:
         return {"ok": False, "error": f"not_found: {point.note or target}"}
