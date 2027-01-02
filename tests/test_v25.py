@@ -362,6 +362,9 @@ def test_look_and_click_uses_the_vla_when_live(monkeypatch):
 
 
 def test_look_and_click_falls_back_when_island_down(monkeypatch):
+    # v26 -- the model law, finished: NO qwen-vision fallback anymore.
+    # A down island is an honest one-line error; the planner never
+    # grounds clicks (the user's 2027-01-02 law, final form).
     import dexiwa.platform.uitars as uitars_mod
     import dexiwa.tools.desktop as desktop
 
@@ -378,26 +381,11 @@ def test_look_and_click_falls_back_when_island_down(monkeypatch):
         state = {"vision_loop": _Vision(),
                  "last_shot": object()}
 
-    monkeypatch.setattr(desktop, "_capture_shot", lambda ctx: object())
-    monkeypatch.setattr(desktop, "_platform", lambda: None)
-    monkeypatch.setattr(desktop, "_mouse_cmd",
-                        lambda ctx, x, y: ["true"])
-    monkeypatch.setattr(desktop, "_click_cmd",
-                        lambda ctx, b: ["true"])
-    monkeypatch.setattr(desktop, "XD_LEFT", 1)
-    monkeypatch.setattr(desktop, "_settle", lambda: {"settle": "off"})
-    runs = {"n": 0}
-
-    class _Run:
-        def __call__(self, cmd):
-            runs["n"] += 1
-            return 0, "", ""
-
-    class _Ctx2(_Ctx):
-        run = _Run()
-
-    out = desktop.look_and_click(_Ctx2(), {"target": "the refresh button"})
-    assert out["ok"] is True and out["via"] == "grounding"
+    out = desktop.look_and_click(_Ctx(), {"target": "the refresh button"})
+    assert out["ok"] is False
+    assert "VLA island is down" in out["error"]
+    assert "planner never grounds" in out["error"]
+    # the vision loop in ctx.state was never touched (the law)
 
 
 # ------------------------- the model law: qwen never sees images ------

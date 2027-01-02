@@ -76,6 +76,17 @@ def _make_uitars_click(hand: UITarsHand):
         # mid-animation. Hidden while the cat animates itself every 40 ms,
         # this converges in ~0.8 s instead of burning the 8 s cua bound.
         with selfmask.hidden():
+            # v26 RECHECK (jiwa "Recheck after each change of window, page
+            # or focus" -- the deterministic half): one probe frame before
+            # the ask, one after the settle; a no-change verdict is the
+            # honest "zero result" signal the live 2027-01-02 log hid
+            # behind ok:True. Capture INSIDE the mask so the cat reappearing
+            # can never fake a "changed" verdict.
+            from ..platform import recheck as _recheck
+
+            before = None
+            if _recheck.enabled():
+                before = _recheck.probe_frame()
             try:
                 fresh = _fresh_for_grounding()
             except Exception:
@@ -105,6 +116,16 @@ def _make_uitars_click(hand: UITarsHand):
                 out.update(settle_after_action())
             except Exception:
                 out.update({"settle": "off"})
+            # v26: the effect verdict + the ask's evidence path
+            if not _recheck.enabled():
+                out.update({"recheck": "off"})
+            elif before is not None:
+                out.update(_recheck.recheck_fields(
+                    before, _recheck.probe_frame()))
+            else:
+                out.update({"recheck": "unknown"})
+            if getattr(hand, "last_evidence", None):
+                out["evidence"] = hand.last_evidence
         return out
 
     return uitars_click
@@ -141,12 +162,15 @@ def register_uitars_tools(registry, cfg) -> None:
         width=int(getattr(cfg, "uitars_width", 1344) or 1344),
         height=int(getattr(cfg, "uitars_height", 756) or 756),
         roi_px=int(getattr(cfg, "uitars_roi_px", 952) or 952),
-        max_tokens=int(getattr(cfg, "uitars_max_tokens", 18) or 18),
+        max_tokens=int(getattr(cfg, "uitars_max_tokens", 48) or 48),
         timeout=float(getattr(cfg, "uitars_timeout_s", 20.0) or 20.0),
         # v12.4.1: mirror the llama-server flags --image-min/max-tokens;
         # the no-resize window is derived from these (see platform/uitars)
         min_image_tokens=int(getattr(cfg, "uitars_min_image_tokens", 1024) or 1024),
         max_image_tokens=int(getattr(cfg, "uitars_max_image_tokens", 1536) or 1536),
+        # v26: the evidence law -- every ask leaves its frame + raw reply
+        evidence=bool(getattr(cfg, "uitars_evidence", True)),
+        evidence_dir=str(getattr(cfg, "uitars_evidence_dir", "") or ""),
     )
     # v25: publish the live hand for look_and_click (tools/desktop.py) —
     # image ACTION routes to the VLA, never through the qwen planner.

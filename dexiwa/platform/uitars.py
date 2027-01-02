@@ -74,6 +74,8 @@ import base64
 import io
 import json
 import math
+import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -117,23 +119,64 @@ class UITarsError(RuntimeError):
 SHARED_HAND: "UITarsHand | None" = None
 
 
+#: v26 -- THE OFFICIAL TEMPLATE, VERBATIM: OSWorld mm_agents/prompts.py
+#: UITARS_USR_PROMPT_NOTHOUGHT (the exact benchmark harness prompt the
+#: UI-TARS-2B models answer; xlang-ai/OSWorld is the harness ByteDance
+#: itself points at -- bytedance/UI-TARS README_coordinates.md: "For
+#: complete action space parsing, please refer to OSWorld uitars_agent.py").
+#: The v12.4 prompt spelled the action space
+#: click(point='<point>x1 y1</point>') -- that is the QWEN2.5-VL format,
+#: NOT the one UI-TARS-2B was SFT-trained on; the trained spelling is
+#: click(start_box='<|box_start|>(x1,y1)<|box_end|>') with coordinates on
+#: the 0-1000 grid. An off-distribution action space is a real
+#: grounding-quality defect, and the live 2027-01-02 evidence matches:
+#: both "searchbar" answers degenerated to bare start_box='(x,y)' shapes
+#: (llama-server strips the <|box|> special tokens from output text) and
+#: landed nowhere near the bar. The template below is byte-for-byte the
+#: official one: no Thought section (System-1), the fenced Output Format,
+#: the FULL action space, {instruction} last. Parsing stays cascade
+#: (parse_uitars): <|box_start|>(x,y)<|box_end|>, bare (x,y), and the
+#: >1000 absolute-pixel spelling all still parse -- the box tags survive
+#: llama-server detokenization only sometimes, and the parser does not care.
+OFFICIAL_UITARS_PROMPT = (
+    "You are a GUI agent. You are given a task and your action history, "
+    "with screenshots. You need to perform the next action to complete "
+    "the task. \n"
+    "## Output Format\n"
+    "```\n"
+    "Action: ...\n"
+    "```\n"
+    "## Action Space\n"
+    "click(start_box='<|box_start|>(x1,y1)<|box_end|>')\n"
+    "left_double(start_box='<|box_start|>(x1,y1)<|box_end|>')\n"
+    "right_single(start_box='<|box_start|>(x1,y1)<|box_end|>')\n"
+    "drag(start_box='<|box_start|>(x1,y1)<|box_end|>', "
+    "end_box='<|box_start|>(x3,y3)<|box_end|>')\n"
+    "hotkey(key='')\n"
+    "type(content='') #If you want to submit your input, use \"\\n\" at "
+    "the end of `content`.\n"
+    "scroll(start_box='<|box_start|>(x1,y1)<|box_end|>', "
+    "direction='down or up or right or left')\n"
+    "wait() #Sleep for 5s and take a screenshot to check for any changes.\n"
+    "finished()\n"
+    "call_user() # Submit the task and call the user when the task is "
+    "unsolvable, or when you need the user's help.\n"
+    "## User Instruction\n"
+    "{instruction}\n"
+)
+
+
 def build_uitars_prompt(target: str) -> str:
-    """The System-1 grounding template (localdive uitars.py:12-19, VERBATIM).
+    """The OFFICIAL System-1 grounding template (OSWorld verbatim, v26).
 
     No "Thought:" section anywhere -- the model is asked for ONE action,
     and T1's stop token + max_tokens cap the generation to the action
-    itself. This is the exact template UI-TARS-2B was trained on for
-    grounding; both output spellings it produces,
-    ``click(start_box='(x,y)')`` and ``click(point='<point>x y</point>')``,
-    are parsed by parse_uitars below.
+    itself. ``target`` lands in {instruction} EXACTLY as given: ScreenSpot
+    grounding instructions are noun phrases ("the search box in the top
+    left"), OSWorld tasks are imperative sentences -- both are
+    in-distribution, so no rewriting happens here.
     """
-    return (
-        "You are a GUI agent. You are given a task and your action history, with screenshots. "
-        "You need to perform the next action to complete the task. \n\n"
-        "## Output Format\n\nAction: ...\n\n\n"
-        "## Action Space\nclick(point='<point>x1 y1</point>'')\n\n"
-        f"## User Instruction\n{target}"
-    )
+    return OFFICIAL_UITARS_PROMPT.replace("{instruction}", str(target))
 
 
 def _round_by_factor(number: int, factor: int) -> int:
@@ -298,6 +341,39 @@ def _jpeg_b64(image, quality: int = 90) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+_SAFE_TARGET = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _save_evidence(shot, target: str, prompt: str, raw: str, prompt_n,
+                   directory: str) -> str | None:
+    """v26: one ask = two files on disk. Returns the .png path, or None
+    when evidence is off / unwritable -- never raises (the ask already
+    succeeded; evidence must not kill it).
+
+    <HHMMSS>-<n>-<safe target>.png -- the EXACT fitted frame sent
+    <same>.txt -- the prompt, the raw reply, prompt_n, the timestamp
+    """
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except Exception:
+        return None
+    stamp = time.strftime("%H%M%S")
+    safe = _SAFE_TARGET.sub("-", str(target).strip())[:40].strip("-") or "ask"
+    # unique even when two asks land in the same second
+    uniq = f"{stamp}-{int(time.time() * 1000) % 1000:03d}"
+    stem = os.path.join(directory, f"{uniq}-{safe}")
+    png, txt = stem + ".png", stem + ".txt"
+    try:
+        shot.image.convert("RGB").save(png, format="PNG")
+        with open(txt, "w", encoding="utf-8") as fh:
+            fh.write(f"target: {target}\n\n--- prompt sent ---\n{prompt}\n\n"
+                     f"--- raw reply ---\n{raw}\n\n"
+                     f"prompt_n: {prompt_n}\nwritten: {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        return png
+    except Exception:
+        return None
+
+
 def _http_post_json(url: str, body: dict, timeout: float) -> dict:
     """One llama-server round-trip. Raises UITarsError; never returns junk."""
     req = urllib.request.Request(
@@ -345,13 +421,16 @@ class UITarsHand:
         width: int = 1344,
         height: int = 756,
         roi_px: int = 952,
-        max_tokens: int = 18,
+        max_tokens: int = 48,
         timeout: float = 20.0,
         min_image_tokens: int = DEFAULT_MIN_IMAGE_TOKENS,
         max_image_tokens: int = DEFAULT_MAX_IMAGE_TOKENS,
         frame_source=None,
         hands=None,
         http=None,
+        evidence: bool = False,
+        evidence_dir: str = "",
+        look_max_tokens: int = 200,
     ) -> None:
         self.url = str(url or "").rstrip("/")
         self.model = model
@@ -371,6 +450,23 @@ class UITarsHand:
         # v12.4.3: the last sent image payload -- a REPEATED frame is a
         # llama-server prompt-cache hit (prompt_n ~ 7), not a resize
         self._last_image_b64: str | None = None
+        # v26 -- the EVIDENCE law (the user's "no more guessing" law):
+        # every grounding ask writes the EXACT fitted frame it sent plus
+        # the model's raw reply to disk, so a bad click can be SEEN after
+        # the fact instead of re-guessed. OFF by default here so direct
+        # constructors (tests, probes) stay hermetic; PRODUCTION arms it
+        # via register_uitars_tools (cfg.uitars_evidence, default on) and
+        # the live probe arms it explicitly. A set failure is swallowed
+        # (ground control never dies for evidence).
+        self.evidence = bool(evidence)
+        # expanduser ALWAYS (config.json may carry the literal "~"
+        # spelling; an unexpanded path lands evidence under a literal
+        # "./~/" directory -- caught in the v26 drill)
+        self.evidence_dir = os.path.expanduser(
+            str(evidence_dir or "").strip() or "~/.cache/dexiwa/ground")
+        self.look_max_tokens = max(32, int(look_max_tokens))
+        self._evidence_n = 0
+        self.last_evidence: str | None = None  # the newest ask's .png path
         self._frame_source = frame_source
         self._hands = hands
         self._http = http or (lambda body: _http_post_json(
@@ -481,7 +577,13 @@ class UITarsHand:
         )
 
     def _request(self, shot: Shot, target: str) -> tuple[str, dict]:
-        """One model round-trip -> (raw action text, server reply)."""
+        """One model round-trip -> (raw action text, server reply).
+
+        v26: the prompt is the OFFICIAL template and the ask leaves its
+        EVIDENCE on disk (the fitted frame + the prompt + the raw reply),
+        so a bad click is SEEN after the fact instead of re-guessed.
+        """
+        prompt = build_uitars_prompt(target)
         image_b64 = _jpeg_b64(shot.image)
         body = {
             "model": self.model,
@@ -495,11 +597,14 @@ class UITarsHand:
                                 "url": "data:image/jpeg;base64," + image_b64
                             },
                         },
-                        {"type": "text", "text": build_uitars_prompt(target)},
+                        {"type": "text", "text": prompt},
                     ],
                 }
             ],
-            "max_tokens": self.max_tokens,  # T1: click(...) is ~10 tokens
+            # v26: 48, not 18 -- the official action spelling
+            # click(start_box='<|box_start|>(x,y)<|box_end|>') is 14-20
+            # tokens and 18 could truncate a legitimate one.
+            "max_tokens": self.max_tokens,
             "temperature": 0,
             "stream": False,
             "stop": ["')"],                # T1: stop right after the action
@@ -522,11 +627,62 @@ class UITarsHand:
         if not text.strip():
             raise UITarsError("llama-server replied with an empty action")
         self._warn_if_server_shrank_the_frame(data, shot, image_b64)
+        if self.evidence:
+            prompt_n = (data.get("timings") or {}).get("prompt_n")
+            self.last_evidence = _save_evidence(
+                shot, target, prompt, text, prompt_n, self.evidence_dir)
+            if self.last_evidence:
+                self._evidence_n += 1
+                print(f"[uitars] evidence #{self._evidence_n}: {self.last_evidence}"
+                      " (+ .txt with the prompt and the raw reply)")
         return text, data
 
     def _ask(self, shot: Shot, target: str) -> Point:
         text, _ = self._request(shot, target)
         return parse_uitars(text, shot, shot.image.size)
+
+    def look(self, shot: Shot, question: str) -> str:
+        """v26 -- the eyes: ask the VLA about the frame, get text.
+
+        The user's model law (2027-01-02, final form): image ANALYSIS
+        goes ONLY through the UI-TARS island -- qwen3.5 stays the text
+        planner and never sees a pixel. UI-TARS-2B-SFT is an action model
+        first (VisualWebBench 72.9), so the answer is brief and factual,
+        never a substitute for the brain's reasoning -- exactly what the
+        eyes should be.
+        """
+        image_b64 = _jpeg_b64(shot.image)
+        body = {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {
+                            "url": "data:image/jpeg;base64," + image_b64}},
+                        {"type": "text", "text": (
+                            "Look at this screenshot of a desktop. Answer the "
+                            f"question in one or two short plain sentences. "
+                            f"Question: {question}")},
+                    ],
+                }
+            ],
+            "max_tokens": self.look_max_tokens,
+            "temperature": 0,
+            "stream": False,
+            "cache_prompt": False,
+        }
+        data = self._http(body)
+        try:
+            return str((data.get("choices") or [{}])[0]
+                       .get("message", {}).get("content", "")).strip()
+        except (IndexError, AttributeError, TypeError):
+            raise UITarsError("llama-server reply had no message content") from None
+
+    def frame(self) -> Shot:
+        """v26: one capture for callers outside the island (the eyes
+        tool). Raises UITarsError when no capture backend exists."""
+        return self._frames()
 
     # ---------- the public surface (used by tools/uitars_tools) ----------
 

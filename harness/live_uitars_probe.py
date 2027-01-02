@@ -22,6 +22,7 @@ open question from the 2026-12-28 live run:
 Usage:
   python3 harness/live_uitars_probe.py            # everything (Levels 1-3)
   python3 harness/live_uitars_probe.py selftest   # synthetic only (verify.sh 6d)
+  python3 harness/live_uitars_probe.py look        # the eyes: real frame -> VLA -> text (verify.sh 6, v26)
 
 Exit code 0 = the check passed; 1 = it did not. Every verdict is one
 plain-text line, so a paste of the output is a complete diagnosis.
@@ -55,6 +56,47 @@ TOLERANCE_PX = 60  # a 2B pointing at a ~100-px target lands within this
 #: grid-answers (298, 860); blue square center (1000, 220) grid-answers
 #: (744, 291). A pixel-spelling model answers the centers themselves.
 TARGETS = (("the red circle", (400, 650)), ("the blue square", (1000, 220)))
+
+#: v26 -- the BROWSER MOCKUP: the exact live 2027-01-02 failure scene
+#: ("click on the searchbar and type youtube.com" -> clicks that landed
+#: nowhere near any bar). A mock browser window: toolbar + address bar
+#: at the TOP, a big search box in the MIDDLE (the trap -- "the
+#: searchbar" is ambiguous to a weak 2B and the official prompt must
+#: still land the named bar). Ground truth in canvas pixels.
+BROWSER_TARGETS = (
+    ("the address bar at the top of the browser", (580, 75)),
+    ("the search box in the middle of the page", (670, 360)),
+)
+#: the address bar MUST land in the toolbar band (its whole height);
+#: a "searchbar" click anywhere below this y is the live failure mode.
+BROWSER_BAR_BAND_Y = 150
+
+
+def _browser_frame(nonce: int = 0) -> Image.Image:
+    """The mock browser scene on the T2 canvas (1344x756)."""
+    image = Image.new("RGB", (CANVAS_W, CANVAS_H), (222, 225, 230))
+    draw = ImageDraw.Draw(image)
+    # the browser window
+    draw.rectangle((48, 28, 1296, 730), fill=(250, 250, 251),
+                   outline=(120, 124, 130), width=2)
+    # dark toolbar with the address bar INSIDE it (the top band)
+    draw.rectangle((48, 28, 1296, 104), fill=(58, 62, 68))
+    for x in (92, 130, 168):  # back / forward / reload dots
+        draw.ellipse((x - 12, 48, x + 12, 72), fill=(90, 96, 104))
+    draw.rectangle((300, 50, 940, 84), fill=(255, 255, 255))  # the address bar
+    draw.rectangle((966, 50, 1014, 84), fill=(200, 205, 210))  # go button
+    # content: the centered big search box (the trap for "the searchbar")
+    draw.rectangle((460, 330, 880, 394), fill=(255, 255, 255),
+                   outline=(140, 144, 150), width=2)
+    draw.ellipse((470, 344, 498, 372), outline=(120, 124, 130), width=3)
+    draw.line((492, 366, 504, 378), fill=(120, 124, 130), width=3)
+    for x in range(120, 1280, 220):  # page cards so it reads as a browser
+        draw.rectangle((x, 470, x + 180, 640), fill=(238, 240, 244),
+                       outline=(190, 194, 200))
+    px = 8 + (nonce % 48)
+    draw.point((px, CANVAS_H - 6), fill=(255, 0, 0) if nonce % 2 else (0, 200, 0))
+    draw.point((px, CANVAS_H - 5), fill=((nonce * 37) % 256, 0, 0))
+    return image
 
 
 def _synthetic_frame(nonce: int = 0) -> Image.Image:
@@ -93,6 +135,10 @@ def _make_hand(cfg, frame_source=None):
         min_image_tokens=int(cfg.uitars_min_image_tokens),
         max_image_tokens=int(cfg.uitars_max_image_tokens),
         frame_source=frame_source,
+        # v26: probe asks leave evidence too (the raw reply + the frame
+        # land under ~/.cache/dexiwa/ground exactly like the live lane)
+        evidence=bool(getattr(cfg, "uitars_evidence", True)),
+        evidence_dir=str(getattr(cfg, "uitars_evidence_dir", "") or ""),
     )
     real_http, seen = hand._http, {}
 
@@ -128,8 +174,13 @@ def _two_values(raw: str):
 
 
 def selftest(cfg) -> int:
-    """Synthetic two-target test through the production pipeline. Prints
-    exactly ONE verdict line (verify.sh 6d matches its first word)."""
+    """Synthetic two-target + BROWSER-MOCKUP test through the production
+    pipeline. Prints exactly ONE verdict line (verify.sh 6d matches its
+    first word). v26: the browser scene reproduces the live 2027-01-02
+    failure ("the searchbar" clicks that landed nowhere) on synthetic
+    ground truth -- if the official prompt regresses, THIS line says so
+    with the raw reply, and the ask's evidence is on disk like in the
+    live lane."""
     if not uitars_available(str(cfg.uitars_url)):
         print(f"unreachable: llama-server not answering at {cfg.uitars_url}")
         return 1
@@ -141,6 +192,11 @@ def selftest(cfg) -> int:
         nonlocal nonce
         nonce += 1
         return Shot(_synthetic_frame(nonce), 1, (0, 0), 1.0)
+
+    def browser_frame() -> Shot:
+        nonlocal nonce
+        nonce += 1
+        return Shot(_browser_frame(nonce), 1, (0, 0), 1.0)
 
     hand, seen = _make_hand(cfg, frame_source=frame)
     expected = hand.expected_image_tokens(frame())
@@ -170,6 +226,22 @@ def selftest(cfg) -> int:
         prod_err = math.hypot(point.x - truth[0], point.y - truth[1])
         rows.append((name, g_err, p_err, prod_err, raw))
 
+    # v26: the browser mockup, same production hand, one more frame source
+    hand_b, seen_b = _make_hand(cfg, frame_source=browser_frame)
+    browser_rows = []
+    for name, truth in BROWSER_TARGETS:
+        with contextlib.redirect_stdout(sys.stderr):
+            point = hand_b.locate(name)
+        raw, _pn = _last_reply(seen_b)
+        if not point.found:
+            print(f"off_target browser {name}: not found raw={raw.strip()[:48]!r}"
+                  " -- the live 'searchbar' failure reproduced on the mock; "
+                  "paste this line and the evidence under "
+                  "~/.cache/dexiwa/ground")
+            return 1
+        err = math.hypot(point.x - truth[0], point.y - truth[1])
+        browser_rows.append((name, truth, point, err, raw))
+
     clipped = prompt_n is not None and prompt_n < expected - 32
     if clipped:
         print(f"clipped prompt_n={prompt_n} but the frame carries {expected} "
@@ -178,13 +250,22 @@ def selftest(cfg) -> int:
               f"--image-max-tokens {hand.max_image_tokens} (llama.cpp #16842)")
         return 1
     pn = f" prompt_n={prompt_n}" if prompt_n is not None else ""
-    if all(r[3] <= TOLERANCE_PX for r in rows):
+    bar_row = browser_rows[0]  # the address bar -- the live failure target
+    bar_ok = (bar_row[3] <= TOLERANCE_PX
+              and bar_row[2].y <= BROWSER_BAR_BAND_Y)
+    box_row = browser_rows[1]  # the middle search box
+    if all(r[3] <= TOLERANCE_PX for r in rows) and bar_ok \
+            and box_row[3] <= TOLERANCE_PX:
         convention = ("grid" if sum(r[1] for r in rows) <= sum(r[2] for r in rows)
                       else "pixels")
         detail = " ".join(f"{r[0].split()[-1]}={min(r[1], r[2]):.0f}px" for r in rows)
-        print(f"ok convention={convention} {detail} image_tokens={expected}{pn}")
+        browser_detail = (f"addressbar={bar_row[3]:.0f}px "
+                          f"y={bar_row[2].y} searchbox={box_row[3]:.0f}px")
+        print(f"ok convention={convention} {detail} browser[{browser_detail}] "
+              f"image_tokens={expected}{pn}")
         return 0
-    if all(min(r[1], r[2]) <= TOLERANCE_PX for r in rows):
+    if all(min(r[1], r[2]) <= TOLERANCE_PX for r in rows) and bar_ok \
+            and box_row[3] <= TOLERANCE_PX:
         # the model speaks the OTHER spelling: one branch of parse_uitars's
         # cascade is right, the priority just needs flipping
         detail = " ".join(f"{r[0].split()[-1]}: grid={r[1]:.0f}px "
@@ -192,10 +273,16 @@ def selftest(cfg) -> int:
         print(f"wrong_convention {detail} -- the model's spelling is clear but "
               f"parse_uitars picked the other reading; paste this line")
         return 1
+    browser_detail = (f"browser[{bar_row[0]}: err={bar_row[3]:.0f}px "
+                      f"y={bar_row[2].y} (want <= {BROWSER_BAR_BAND_Y}) "
+                      f"raw={bar_row[4].strip()[:40]!r}; "
+                      f"{box_row[0]}: err={box_row[3]:.0f}px]")
     detail = " ".join(f"{r[0].split()[-1]}: grid={r[1]:.0f}px pixel={r[2]:.0f}px "
                       f"raw={r[4].strip()[:36]!r}" for r in rows)
-    print(f"off_target {detail} -- the model saw the canvas but pointed "
-          f"elsewhere; run the full probe and paste everything")
+    print(f"off_target {detail} {browser_detail} -- the model saw the canvas "
+          f"but pointed elsewhere; the browser numbers are the live "
+          f"2027-01-02 failure mode; paste this line and the evidence "
+          f"under ~/.cache/dexiwa/ground")
     return 1
 
 
@@ -255,6 +342,45 @@ def full(cfg) -> int:
     return 1
 
 
+def look(cfg) -> int:
+    """v26 -- the eyes through the VLA island: a REAL frame in, TEXT out
+    (verify.sh section 6, the model law: qwen3.5 is the planner only).
+    One verdict line; rc 0 on ok / no-display, 1 otherwise."""
+    if not uitars_available(str(cfg.uitars_url)):
+        print(f"unreachable llama-server not answering at {cfg.uitars_url} -- "
+              "the eyes (and uitars_click) are down; start llama-server "
+              "before dexiwa (see README: the VLA hands)")
+        return 1
+    try:
+        from dexiwa import platform
+
+        scr = platform.screen()
+        if scr is None:
+            print("no-display no capture backend here (headless run?) -- the "
+                  "eyes check needs a real desktop; not a failure")
+            return 0
+        shot = scr.capture()
+    except Exception as exc:  # noqa: BLE001 -- the probe reports, never crashes
+        print(f"no-display capture failed: {exc} -- not a VLA failure")
+        return 0
+    hand = UITarsHand(str(cfg.uitars_url), model=str(cfg.uitars_model),
+                      timeout=float(cfg.uitars_timeout_s),
+                      evidence=bool(getattr(cfg, "uitars_evidence", True)),
+                      evidence_dir=str(getattr(cfg, "uitars_evidence_dir", "") or ""))
+    try:
+        reply = hand.look(shot, "Name the applications or windows you can "
+                                "see on this screen in one short sentence.")
+    except Exception as exc:  # noqa: BLE001
+        print(f"fail the island refused the look: {exc}")
+        return 1
+    reply = " ".join(str(reply or "").split())
+    if len(reply) < 4:
+        print(f"fail the island replied with nothing useful: {reply[:60]!r}")
+        return 1
+    print(f"ok the VLA island sees: {reply[:110]}")
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "full"
     cfg = get_config()
@@ -263,6 +389,8 @@ def main() -> int:
         return 1
     if mode == "selftest":
         return selftest(cfg)
+    if mode == "look":
+        return look(cfg)
     return full(cfg)
 
 

@@ -86,10 +86,12 @@ llama-server -m UI-TARS-2B-Q4_K_M.gguf --mmproj mmproj.gguf \
     --port 8080 --image-min-tokens 1024 --image-max-tokens 1536
 ```
 
-verify.sh 6d self-tests it with two targets at known positions and
-requires <= 60 px accuracy (a `clipped` verdict means the frames got
-resized — restart with the flags above). Without llama-server the cat
-falls back to the element hands + portal/ydotool.
+verify.sh 6d self-tests it with two targets at known positions **and a
+browser mockup (an address bar at the top + a big centered search box —
+the exact 2027-01-02 live trap)**, requiring <= 60 px accuracy on all
+four (a `clipped` verdict means the frames got resized — restart with
+the flags above). Without llama-server the hands lane reports the island
+down honestly (the element hands + portal keys still work for the rest).
 
 (The v9 Dexter-1-0.8B worker — DeskDive `engine/dexter` on
 ws://127.0.0.1:8765/ws — still works via `dexter_url` if you host it;
@@ -258,6 +260,40 @@ eyes fallback for fully-offline setups). Image ACTION rides UI-TARS
 (`uitars_click`, and `look_and_click` too when the island is live); image
 ANALYSIS (what's on my screen) rides the cloud vision line
 (gemini → cloudflare).
+
+**v26 — the official prompt, the evidence, the recheck.** Three laws that
+close the 2027-01-02 "still zero result" loop:
+
+- **THE OFFICIAL PROMPT** — the v12.4 grounding prompt spelled the action
+  space `click(point='<point>x1 y1</point>')`: that is the **Qwen2.5-VL**
+  format, NOT what UI-TARS-2B was SFT-trained on. v26 sends the
+  **official template verbatim** (OSWorld `mm_agents/prompts.py`
+  `UITARS_USR_PROMPT_NOTHOUGHT` — the harness bytedance/UI-TARS itself
+  points at), with the trained spelling
+  `click(start_box='<|box_start|>(x1,y1)<|box_end|>')` and the full action
+  space; `max_tokens` 18 → 48 so a legitimate official action is never
+  truncated. Parsing still cascades over every spelling (box tags, bare,
+  >1000-pixel).
+- **THE EVIDENCE LAW** — every grounding ask writes the EXACT fitted frame
+  it sent + the model's raw reply under `~/.cache/dexiwa/ground/`
+  (`<time>-<target>.png` + `.txt`). A bad click is now SEEN after the fact,
+  not re-guessed — paste the two files and the diagnosis is mechanical.
+  `"uitars_evidence": false` in config turns it off.
+- **THE RECHECK LAW** (jiwa "Recheck after each change of window, page or
+  focus") — the hands sequence captures a probe frame before and after;
+  if the screen did not visibly change, the cat SAYS so ("clicked the
+  searchbar … — but the screen did not change, boss: the click may have
+  missed") instead of meowing success over a zero result. Every
+  `uitars_click` result carries `recheck: changed|no-change|unknown` and
+  the evidence path. `DEXIWA_RECHECK=off` is the kill switch.
+
+And the eyes law finished: image ANALYSIS (`look_at_screen`) now rides the
+UI-TARS island too — a down llama-server is an honest one-line error, and
+the qwen planner NEVER receives a pixel. verify.sh section 6 retired the
+old qwen-vision check and now proves the eyes through the island (6d
+simultaneously gained the browser-mockup scene: an address bar at the top
+and a big search box in the middle — the exact live trap — both must be
+landed within 60 px).
 
 ### Hotkeys & always-active
 

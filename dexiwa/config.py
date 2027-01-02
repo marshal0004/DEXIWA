@@ -228,10 +228,18 @@ class Config:
     uitars_width: int = 1344                  # T2: frame pixel budget width (28|48)
     uitars_height: int = 756                  # T2: frame pixel budget height (28|27)
     uitars_roi_px: int = 952                  # T3: cursor crop box (28|34 = 1156 tokens)
-    uitars_max_tokens: int = 18               # T1: click(...) fits in ~10
+    uitars_max_tokens: int = 48               # v26: the OFFICIAL action spelling is 14-20 tokens
     uitars_timeout_s: float = 20.0            # one grounding call budget
     uitars_min_image_tokens: int = 1024       # mirror --image-min-tokens
     uitars_max_image_tokens: int = 1536       # mirror --image-max-tokens
+    # v26 -- the EVIDENCE law: every grounding ask writes the exact frame
+    # it sent + the model's raw reply under the evidence dir (the user's
+    # "I give logs again and again" loop ends here: the next bad click
+    # is SEEN, not re-guessed). DEXIWA_RECHECK=off disables the
+    # before/after effect verdicts.
+    uitars_evidence: bool = True
+    uitars_evidence_dir: str = "~/.cache/dexiwa/ground"
+    recheck_enabled: bool = True
 
     # ---- v25: the self-mask + the model-separation law ----
     # hide the cat + island windows during ground control (click/type

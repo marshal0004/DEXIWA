@@ -485,19 +485,49 @@ def e2e_ollama() -> None:
               router_calls >= 1 and router_model == "qwen3.5:2b",
               f"{router_calls} router calls on {router_model}")
 
-        # vision: the SAME hybrid model, WITH images on the request
-        from dexiwa.perception.vision import VisionLoop
-        from dexiwa.platform.screen import png_base64
+        # v26 -- the EYES LAW (the user's final form, 2027-01-02): "the
+        # vlm or image action or analysis must go ONLY on UI-TARS-2B VLA;
+        # qwen3.5 is only for planner." The old stage proved the OPPOSITE
+        # (a qwen vision call carrying images). It now proves the law
+        # twice: (a) with the island LIVE (a fake SHARED_HAND), the eyes
+        # route through it and qwen NEVER receives an image; (b) with the
+        # island DOWN, look_at_screen returns the honest eyes-down error
+        # and STILL zero image requests reach any model.
+        from dexiwa.platform import uitars as _uitars
+        from dexiwa.platform.interfaces import Shot
 
         from PIL import Image
 
-        img = Image.new("RGB", (16, 16), (200, 120, 60))
-        loop = VisionLoop(agent.client, cfg.brain_model, cfg.vision_model)
-        out = loop.look(png_base64(img), "what do you see")
-        vision_calls = rec.find(lambda r: r["model"] == "qwen3.5:2b" and r["images"])
-        check("vision.routes-to-hybrid-model-with-image",
-              out.get("ok") and len(vision_calls) >= 1,
-              f"ok={out.get('ok')}, vision requests={len(vision_calls)}")
+        looks: list[tuple[str, str]] = []
+
+        class _FakeHand:
+            def frame(self):
+                return Shot(Image.new("RGB", (64, 64), (30, 30, 34)), 1,
+                            (0, 0), 1.0)
+
+            def look(self, shot, question):
+                looks.append((question, "a test bench on the screen"))
+                return "a test bench on the screen"
+
+        _uitars.SHARED_HAND = _FakeHand()
+        try:
+            out = agent.look_at_screen("what do you see")
+        finally:
+            _uitars.SHARED_HAND = None
+        image_calls = rec.find(lambda r: r["images"])
+        check("eyes.analysis-through-the-vla-island",
+              out.get("ok") and out.get("via") == "uitars" and len(looks) == 1
+              and not image_calls,
+              f"ok={out.get('ok')}, island looks={len(looks)}, "
+              f"image requests to any model={len(image_calls)}")
+
+        out_down = agent.look_at_screen("what do you see")
+        image_calls = rec.find(lambda r: r["images"])
+        check("eyes.down-is-an-honest-error",
+              out_down.get("ok") is False and "island" in str(out_down.get("error", ""))
+              and not image_calls,
+              f"ok={out_down.get('ok')}, error={str(out_down.get('error', ''))[:60]}, "
+              f"image requests={len(image_calls)}")
 
     srv.shutdown()
 

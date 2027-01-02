@@ -824,3 +824,49 @@ meow!". If the click STILL lands wrong after this, send the
 cat out of the frame, that is a model/serving issue (llama-server
 template or quant), not a routing one, and the next step is trying the
 FP16/BF16 gguf or a different UI-TARS build.
+
+## v26 — the official prompt, the evidence, the recheck (the 2027-01-02 "still zero result" report)
+
+The v25 self-mask held up (the fresh probe read `quiet`), but the click
+coordinates were still garbage ([689,994] then [378,594] for a Firefox
+address bar that lives at y≈100). The real defect was found by comparing
+the shipped prompt against the OFFICIAL UI-TARS harness (OSWorld
+`mm_agents/prompts.py`, the one bytedance/UI-TARS points at):
+
+- **the prompt was off-distribution.** dexiwa asked for
+  `click(point='<point>x1 y1</point>')` — the **Qwen2.5-VL** spelling.
+  UI-TARS-2B was SFT-trained on
+  `click(start_box='<|box_start|>(x1,y1)<|box_end|>')` (0-1000 grid,
+  confirmed: OSWorld's parser divides by factor=1000). A model handed
+  the wrong action space degenerates — the live answers were bare
+  `click(start_box='(x,y)')` shapes landing nowhere. **Fix:** the official
+  `UITARS_USR_PROMPT_NOTHOUGHT` template verbatim, `max_tokens` 18 → 48
+  (the official action is 14-20 tokens).
+- **no evidence.** Every ask now writes the exact fitted frame + the raw
+  reply to `~/.cache/dexiwa/ground/<time>-<target>.png` (+ `.txt`). Run
+  `python3 harness/live_uitars_probe.py` and open the newest files to SEE
+  what the model was shown. `"uitars_evidence": false` in config.json
+  disables it.
+- **no recheck.** The tools said ok and the cat meowed success while the
+  screen never changed. Now: a probe frame before/after the sequence; a
+  no-change verdict is SPOKEN ("... — but the screen did not change,
+  boss: the click may have missed"), logged (`[hands] recheck: no-change
+  (0.03% of the screen moved)`), and carried in the tool result
+  (`"recheck": "no-change"`). `DEXIWA_RECHECK=off` disables it.
+- **the eyes law, finished.** `look_at_screen` (image ANALYSIS) routes
+  through the UI-TARS island; a down island is an honest error, qwen
+  never sees a pixel, and the qwen-vision fallback in `look_and_click`
+  is gone. verify.sh section 6 now proves the eyes THROUGH the island
+  (`harness/live_uitars_probe.py look`), and 6d gained the
+  browser-mockup scene (address bar at the top + a big centered search
+  box — the exact live trap; both must land within 60 px, the address
+  bar inside the top band).
+
+**If 6d reports `off_target ... browser[...]`:** the official prompt is
+still failing on browser-like UI — paste that line PLUS the newest two
+files from `~/.cache/dexiwa/ground/` and the diagnosis is mechanical
+(we see exactly what the model saw and what it answered). Also confirm
+the mmproj your llama-server loads is the UI-TARS-2B one from
+`~/models/ui-tars/` (a Qwen2.5-VL mmproj against the 2B model is a real
+mismatch that breaks real-screen grounding while still passing simple
+shape tests).

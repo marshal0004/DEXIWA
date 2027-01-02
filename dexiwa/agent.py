@@ -643,10 +643,25 @@ class Agent:
                     # probe busy for the full 8 s bound twice) — and (b) on
                     # the short hands settle policy (16 s of the 19.6 s
                     # live turn was settle, not acting).
+                    # v26 RECHECK (jiwa "Recheck after each change of
+                    # window, page or focus"): a probe frame before the
+                    # sequence and one after it. A no-change verdict is
+                    # the honest "zero result" the live 2027-01-02 log hid
+                    # behind a success meow — the spoken line now says it,
+                    # and the evidence frames (each VLA ask saves its frame
+                    # + raw reply under ~/.cache/dexiwa/ground) show WHY.
                     from .platform import selfmask
                     from .platform.settle import hands_mode
 
                     done: list[str] = []
+                    before_probe = None
+                    try:
+                        from .platform import recheck as _recheck
+
+                        if _recheck.enabled():
+                            before_probe = _recheck.probe_frame()
+                    except Exception:
+                        before_probe = None
                     with selfmask.hidden(), hands_mode():
                         for step in hands:
                             self._check_cancelled()
@@ -673,8 +688,38 @@ class Agent:
                                 break
                             done.append(f"{step['say']}")
                         else:
-                            spoken = " and ".join(s["past"] for s in hands) \
-                                     + ", meow!"
+                            recheck_note = ""
+                            if before_probe is not None:
+                                try:
+                                    from .platform import recheck as _recheck
+
+                                    after_probe = _recheck.probe_frame()
+                                    verdict = _recheck.changed(
+                                        before_probe, after_probe)
+                                    if verdict["changed"] is False:
+                                        recheck_note = (
+                                            " — but the screen did not "
+                                            "change, boss: the click may "
+                                            "have missed (evidence: "
+                                            "~/.cache/dexiwa/ground)"
+                                        )
+                                        print(
+                                            f"[hands] recheck: no-change "
+                                            f"({verdict['diff_pct']}% of the "
+                                            "screen moved) — the sequence "
+                                            "had no visible effect"
+                                        )
+                                    elif verdict["changed"] is True:
+                                        print(
+                                            f"[hands] recheck: changed "
+                                            f"({verdict['diff_pct']}% of "
+                                            "the screen) — the sequence "
+                                            "had a visible effect"
+                                        )
+                                except Exception:
+                                    pass
+                            spoken = (" and ".join(s["past"] for s in hands)
+                                      + ", meow!" + recheck_note)
                             self.speak_cb(spoken)
                             clocks["spoken"] = _now()
                             self._log_latency("hands", clocks, actions, True)
@@ -956,14 +1001,49 @@ class Agent:
         self.history.append({"role": "user", "content": text + suffix})
 
     def look_at_screen(self, question: str) -> dict:
-        """The model-facing tool: screenshot + vision -> TEXT description."""
-        shot = self._dispatch("screenshot", {})
-        if not shot.get("ok"):
-            return shot
-        b64 = self.ctx.state.get("last_screenshot", "")
-        if not b64:
-            return {"ok": False, "error": "no screenshot captured"}
-        return self.vision.look(b64, question)
+        """The model-facing tool: the eyes (VLA island) look -> TEXT.
+
+        v26 — the model law, final form: image ANALYSIS rides the UI-TARS
+        island exactly like image ACTION (uitars_click). qwen3.5 (the
+        planner) never sees a pixel; a down island is an honest one-line
+        error, not a silent fallback onto the planner's vision. The look
+        runs SELF-MASKED (the cat is not in its own answer) on a FRESH
+        frame, and leaves evidence on disk like every island ask.
+        """
+        hand = None
+        try:
+            from .platform import uitars as _uitars
+
+            hand = getattr(_uitars, "SHARED_HAND", None)
+        except Exception:
+            hand = None
+        if hand is None:
+            return {
+                "ok": False,
+                "error": ("the eyes are down: the UI-TARS island "
+                          "(llama-server) is not answering — start "
+                          "llama-server and ask again"),
+            }
+        from .platform import selfmask
+
+        with selfmask.hidden():
+            try:
+                from .platform.settle import fresh_for_grounding
+                fresh_for_grounding()
+            except Exception:
+                pass
+            try:
+                shot = hand.frame()
+            except _uitars.UITarsError as exc:
+                return {"ok": False, "error": f"eyes: {exc}"}
+            try:
+                desc = hand.look(shot, question)
+            except _uitars.UITarsError as exc:
+                return {"ok": False, "error": f"eyes: {exc}"}
+        desc = " ".join(str(desc or "").split())
+        if not desc:
+            return {"ok": False, "error": "the eyes replied with nothing"}
+        return {"ok": True, "description": desc, "via": "uitars"}
 
     def _default_speak(self, text: str):
         self.tts.speak(text)

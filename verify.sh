@@ -210,11 +210,12 @@ case "$BASE" in http*) ;; *) BASE="http://$BASE" ;; esac
 echo "== 4. REAL Ollama, real request: the brain is there =="
 if curl -fsS "$BASE/api/tags" >/dev/null 2>&1; then
     curl -fsS "$BASE/api/tags" | grep -q "qwen3.5:2b" \
-        && echo "[ok] qwen3.5:2b is pulled (brain + eyes in one model)" \
+        && echo "[ok] qwen3.5:2b is pulled (the PLANNER brain — the eyes live on the UI-TARS island, v26 model law)" \
         || { [ -n "${CLOUD:-}" ] && echo "[info] qwen3.5:2b NOT pulled — cloud brain is the planner, local is the offline fallback" \
              || { echo "[!!] qwen3.5:2b NOT pulled — run: ollama pull qwen3.5:2b"; fail; }; }
     # v13.2: the qwen3.5:0.8b fast-router warning is GONE by request —
-    # the user runs ONE local model (qwen3.5:2b) for brain + vision and
+    # the user runs ONE local model (qwen3.5:2b) as the planner brain
+    # (v26: the eyes live on the UI-TARS island, not on qwen) and
     # the router/slots lane now targets it; 0.8b is never called, so a
     # "NOT pulled" line was pure noise (it warned on every fresh box).
 else
@@ -404,40 +405,25 @@ case "$ctx_probe" in
     *)    echo "[info] Ollama not reachable — payload-vs-context check skipped" ;;
 esac
 
-echo "== 6. REAL Ollama, real request: VISION through the same qwen3.5:2b =="
-reply=$(python3 - <<'PY' 2>/dev/null || echo ""
-import base64, io, json, os, urllib.request
-from PIL import Image
-buf = io.BytesIO()
-Image.new("RGB", (64, 64), (200, 120, 60)).save(buf, format="PNG")
-b64 = base64.b64encode(buf.getvalue()).decode()
-body = {"model": "qwen3.5:2b", "stream": False, "think": False,
-        "messages": [{"role": "user", "content": "What color is this square? One word.",
-                      "images": [b64]}]}
-base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-if not base.startswith("http"):
-    base = "http://" + base
-req = urllib.request.Request(base + "/api/chat",
-                             data=json.dumps(body).encode(),
-                             headers={"Content-Type": "application/json"},
-                             method="POST")
-try:
-    with urllib.request.urlopen(req, timeout=180) as r:
-        print(json.loads(r.read().decode()).get("message", {}).get("content", ""))
-except Exception:
-    print("")
-PY
-)
-if [ -n "$reply" ]; then
-    echo "[ok] vision chat replied: ${reply:0:60}"
-else
-    if [ -n "${CLOUD:-}" ]; then
-        echo "[info] local vision chat failed — in cloud mode the eyes route to a vision provider (google gemini) or stay local"
-    else
-        echo "[!!] vision chat failed — qwen3.5:2b must be the VLM-capable build"
-        fail
-    fi
+echo "== 6. the eyes: image ANALYSIS through the UI-TARS island (v26, the model law) =="
+# v26 -- the user's law, final form: "the vlm or image action or analysis
+# must go ONLY on UI-TARS-2B VLA; qwen3.5 is only for planner." The old
+# check (a qwen vision chat) is RETIRED: it tested exactly the
+# architecture the user rejected. The eyes now prove themselves on the
+# real screen through the same island the click grounds on; a down
+# island is a warn (6d warns too), not a failure of the planner.
+eyes_probe=$(python3 harness/live_uitars_probe.py look 2>/dev/null)
+if [ -z "$eyes_probe" ]; then
+    eyes_probe="probe crashed (run: python3 harness/live_uitars_probe.py look)"
 fi
+case "$eyes_probe" in
+    ok*)         echo "[ok] the eyes see through the VLA island: ${eyes_probe#ok }" ;;
+    unreachable*) echo "[warn] llama-server not answering — the eyes (and uitars_click) are down;"
+                  echo "       start llama-server (README: the VLA hands) — the planner brain is unaffected" ;;
+    no-display*) echo "[info] no real screen here (headless) — the eyes check skipped" ;;
+    *)           echo "[!!] the eyes check failed: $eyes_probe"
+                  fail ;;
+esac
 
 echo "== 6b. portal consent: background input, one-time (v9/v11) =="
 PORTAL_TOKEN="$HOME/.local/share/dexiwa/portal_restore_token"

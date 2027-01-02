@@ -393,16 +393,27 @@ class TestDeadToolGuard:
 
 
 class TestUITarsPrompt:
-    def test_the_system1_template_has_no_thought_block(self):
-        # localdive uitars.py:12-19, VERBATIM (the T1 donor)
-        assert build_uitars_prompt("the search box") == (
-            "You are a GUI agent. You are given a task and your action history, with screenshots. "
-            "You need to perform the next action to complete the task. \n\n"
-            "## Output Format\n\nAction: ...\n\n\n"
-            "## Action Space\nclick(point='<point>x1 y1</point>'')\n\n"
-            "## User Instruction\nthe search box"
-        )
+    def test_the_official_v26_template_verbatim(self):
+        # v26: OSWorld mm_agents/prompts.py UITARS_USR_PROMPT_NOTHOUGHT,
+        # VERBATIM (the official UI-TARS harness prompt). The v12.4
+        # click(point='<point>x1 y1</point>') spelling was the QWEN2.5-VL
+        # format, off-distribution for UI-TARS-2B.
+        from dexiwa.platform.uitars import OFFICIAL_UITARS_PROMPT
+
+        built = build_uitars_prompt("the search box")
+        assert built == OFFICIAL_UITARS_PROMPT.replace(
+            "{instruction}", "the search box")
+        # the trained action spelling, present and spelled exactly
+        assert ("click(start_box='<|box_start|>(x1,y1)<|box_end|>')"
+                in built)
+        # System-1: no Thought section anywhere (T1)
         assert "Thought" not in build_uitars_prompt("x")
+        # the full action space is in the prompt (in-distribution input)
+        assert "type(content='')" in built
+        assert "call_user()" in built
+        # the instruction lands last, unmodified (ScreenSpot noun
+        # phrases are in-distribution; no imperative rewriting)
+        assert built.endswith("## User Instruction\nthe search box\n")
 
 
 class TestSmartResize:
@@ -660,8 +671,9 @@ class TestUITarsHand:
         sent = bodies[0]["messages"][0]["content"][0]["image_url"]["url"]
         assert sent.startswith("data:image/jpeg;base64,")
         # T1: the request carries the System-1 sampling contract
+        # (v26: 48 -- the official action spelling is 14-20 tokens)
         body = bodies[0]
-        assert body["max_tokens"] == 18
+        assert body["max_tokens"] == 48
         assert body["stop"] == ["')"]
         assert body["temperature"] == 0
         # v12.4.3: full processing every call -- a KV cache hit on a

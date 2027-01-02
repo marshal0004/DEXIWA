@@ -744,8 +744,9 @@ def look_and_click(ctx: ToolContext, args: dict) -> dict:
     UI-TARS-2B VLA; the qwen model is only for planner." When the VLA
     island is live (SHARED_HAND, set by register_uitars_tools), the
     click's vision goes THROUGH THE VLA (self-masked, fresh frame) and
-    the qwen vision loop below is only the fallback for a down
-    llama-server — image ACTION never rides the planner model.
+    v26 finishes the law: there is NO qwen-vision fallback anymore — a
+    down llama-server is an honest one-line error, because image action
+    never rides the planner model.
     """
     target = str(args["target"]).strip()
     hand = None
@@ -755,58 +756,44 @@ def look_and_click(ctx: ToolContext, args: dict) -> dict:
         hand = getattr(_uitars, "SHARED_HAND", None)
     except Exception:
         hand = None
-    if hand is not None:
-        from ..platform import selfmask
+    if hand is None:
+        return {
+            "ok": False,
+            "error": (
+                "the VLA island is down (llama-server is not answering) — "
+                "start llama-server and retry; the planner never grounds "
+                "clicks (the model law)"
+            ),
+        }
+    from ..platform import selfmask
+    from ..platform import recheck as _recheck
 
-        with selfmask.hidden():
-            try:
-                from ..platform.settle import fresh_for_grounding
-                fresh = fresh_for_grounding()
-            except Exception:
-                fresh = {}
-            try:
-                point = hand.locate(target)
-            except _uitars.UITarsError as exc:
-                return {"ok": False, "error": f"uitars: {exc}"}
-            if not point.found:
-                return {"ok": False, "error": f"not_found: {point.note or target}"}
-            try:
-                hand.click(point.x, point.y)
-            except _uitars.UITarsError as exc:
-                return {"ok": False, "error": f"uitars: {exc}"}
-            out = {"ok": True, "clicked": [point.x, point.y], "target": target,
-                   "box": list(point.box) if point.box else None,
-                   "via": "uitars"}
-            out.update(fresh)
-            out.update(_settle())  # inside the mask: churn = the app's own reply
-        return out
-    vision = ctx.state.get("vision_loop")
-    if vision is None:
-        return {"ok": False, "error": "look_and_click needs a vision loop"}
-    shot = _capture_shot(ctx)
-    if shot is None:
-        return {"ok": False, "error": "no screenshot to look at"}
-    point = vision.locate(shot, target)
-    if not point.found:
-        return {"ok": False, "error": f"not_found: {point.note or target}"}
-    pf = _platform()
-    act = pf.actuator() if pf is not None else None
-    if act is None:
-        # headless/test: report the point; the click fallback needs xdotool
-        code, out, err = ctx.run(_mouse_cmd(ctx, point.x, point.y))
-        if code == 0:
-            code, out, err = ctx.run(_click_cmd(ctx, XD_LEFT))
-        if code != 0:
-            return {"ok": False, "error": f"click failed: {err.strip()[:120]}"}
-        return {"ok": True, "clicked": [point.x, point.y], "target": target,
-                "box": list(point.box) if point.box else None, "via": "grounding"}
-    try:
-        act.click(point.x, point.y)
-    except Exception as e:
-        return {"ok": False, "error": f"click failed after finding it: {e}"}
-    out = {"ok": True, "clicked": [point.x, point.y], "target": target,
-           "box": list(point.box) if point.box else None, "via": "grounding+xtest"}
-    out.update(_settle())  # v14: the click's effect (menu, page) animates
+    with selfmask.hidden():
+        before = _recheck.probe_frame() if _recheck.enabled() else None
+        try:
+            from ..platform.settle import fresh_for_grounding
+            fresh = fresh_for_grounding()
+        except Exception:
+            fresh = {}
+        try:
+            point = hand.locate(target)
+        except _uitars.UITarsError as exc:
+            return {"ok": False, "error": f"uitars: {exc}"}
+        if not point.found:
+            return {"ok": False, "error": f"not_found: {point.note or target}"}
+        try:
+            hand.click(point.x, point.y)
+        except _uitars.UITarsError as exc:
+            return {"ok": False, "error": f"uitars: {exc}"}
+        out = {"ok": True, "clicked": [point.x, point.y], "target": target,
+               "box": list(point.box) if point.box else None,
+               "via": "uitars"}
+        out.update(fresh)
+        out.update(_settle())  # inside the mask: churn = the app's own reply
+        if _recheck.enabled() and before is not None:
+            out.update(_recheck.recheck_fields(before, _recheck.probe_frame()))
+        if getattr(hand, "last_evidence", None):
+            out["evidence"] = hand.last_evidence
     return out
 
 

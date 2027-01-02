@@ -28,9 +28,10 @@ What it proves, section by section (exit 0 = `ALL GREEN`):
 | 2 | all ~670 headless unit tests (the ONE skip is a contract: `test_imports_with_no_bindings` checks the headless-box behavior and by design skips on a box that HAS the a11y bindings — 734 passed, 1 skipped is the healthy state on your Arch box) | — |
 | 2b/2c | the eyes + the element hands really exist on this session | portal consent / at-spi2-core |
 | 3 | `--check` captures a REAL frame, not a constructor | portal or grim |
-| 4–6b | real Ollama: qwen3.5:2b answers text AND vision with the REAL brain payload | `ollama serve` |
+| 4–6 | real Ollama: qwen3.5:2b the PLANNER brain answers text with the REAL brain payload (v26: the eyes live on the UI-TARS island — section 6/6d prove them, qwen never sees a pixel) | `ollama serve` |
+| 6 | **the eyes**: image analysis through the VLA island — a real frame in, a description back (v26 model law) | llama-server on :8080 + a real screen |
 | 6c | **the injection hop**: a portal keypress lands in a REAL GTK window | portal consent (one-time) |
-| 6d | **UI-TARS-2B**: pixel-accurate click self-test (two targets, ≤60 px) | llama-server on :8080 |
+| 6d | **UI-TARS-2B**: pixel-accurate click self-test (two targets, ≤60 px) + the browser mockup (address bar in the top band, search box in the middle — the live trap) | llama-server on :8080 |
 | 6e | **the scene driver**: type+click+scroll+combo on a real practice window, verified by the app's TRUE state + before/after AT-SPI diff | AT-SPI on |
 | 6f | **the island confirm loop**: the ask shows on the pill, YES chip clicked, agent worker unblocked | offscreen Qt (always runs) |
 | 7 | voice files on disk (piper + whisper-base) | — |
